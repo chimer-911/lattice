@@ -521,7 +521,7 @@ export function renderEntityInspectorTab(
               <tr><td>Provider</td><td>${escapeHtml(cam.operator)}</td></tr>
               <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
               <tr><td>License &amp; terms</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
-              <tr><td>Proxy playlist</td><td class="tabular">/api/cam?url=… (${escapeHtml(new URL(cam.streamUrl).hostname)})</td></tr>
+              <tr><td>Playback route</td><td class="tabular">${cam.corsPlayable && cam.accessMethod === 'direct_https' ? `Direct CDN CORS * (${escapeHtml(new URL(cam.streamUrl).hostname)})` : `/api/cam?url=… (${escapeHtml(new URL(cam.streamUrl).hostname)})`}</td></tr>
               <tr><td>Last probe audit</td><td class="tabular" id="hlsLastAuditCell">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Unknown')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
               <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
             </tbody>

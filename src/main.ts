@@ -518,12 +518,14 @@ export async function bootLattice(): Promise<void> {
       ent.kind === 'country'
         ? 4.2
         : ent.kind === 'plant' || ent.kind === 'camera'
-          ? 7.2
+          ? 7.8
           : ent.kind === 'city' || ent.kind === 'flight'
-            ? 6.2
-            : ent.kind === 'sat'
-              ? 2.8
-              : 5.5;
+            ? 6.6
+            : ent.kind === 'coord'
+              ? 13.5
+              : ent.kind === 'sat'
+                ? 2.8
+                : 5.5;
 
     if (ent.kind === 'country' && ent.country) {
       globe?.highlightCountry(ent.country.numId);

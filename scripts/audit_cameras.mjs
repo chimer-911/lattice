@@ -277,6 +277,120 @@ const MUNICIPAL_PUBLIC_PREFIXES = {
     licenseTerms: 'City of Mississauga Public Civic Plaza Broadcast',
     defaultCategory: 'City Plaza',
   },
+  'ds2-cache.quanteec.com': {
+    operator: 'Ville de Nancy / Quanteec Municipal Civic Stream',
+    officialSourceUrl: 'https://www.nancy.fr/',
+    licenseTerms: 'Municipal Public Civic Plaza Broadcast (France)',
+    defaultCategory: 'City Plaza',
+  },
+  'visionenvironnement.quanteec.com': {
+    operator: 'Vision-Environnement / Public Civic Webcams (France)',
+    officialSourceUrl: 'https://www.vision-environnement.com/',
+    licenseTerms: 'Public Municipal & Coastal Live Stream Portal (France)',
+    defaultCategory: 'City Plaza',
+  },
+  'stream-5gw.1000eyes.de': {
+    operator: '1000eyes Public Airport & Civic Streams (Germany)',
+    officialSourceUrl: 'https://www.1000eyes.de/',
+    licenseTerms: 'Open Public Aviation & Civic Weather Stream (Germany)',
+    defaultCategory: 'Road/Traffic',
+  },
+  'cdn.livespotting.com': {
+    operator: 'Livespotting Public Lake Constance Weather Cam',
+    officialSourceUrl: 'https://livespotting.com/',
+    licenseTerms: 'Public Civic Shoreline Broadcast (Germany)',
+    defaultCategory: 'Weather/Mountain',
+  },
+  'hoktastream2.webcamera.pl': {
+    operator: 'WebCamera.pl Municipal City Plazas (Poland)',
+    officialSourceUrl: 'https://www.webcamera.pl/',
+    licenseTerms: 'Public City Square Civic Stream (Poland)',
+    defaultCategory: 'City Plaza',
+  },
+  'cdn-3-go.toya.net.pl': {
+    operator: 'Lodz Lublinek Airport / TOYA Public Civic Cam (Poland)',
+    officialSourceUrl: 'https://www.airport.lodz.pl/',
+    licenseTerms: 'Public Aviation Apron Live Feed (Poland)',
+    defaultCategory: 'Road/Traffic',
+  },
+  'media.evercam.io': {
+    operator: 'Dublin City / Evercam O\'Connell Street Public Feed',
+    officialSourceUrl: 'https://evercam.io/',
+    licenseTerms: 'Public Civic Street View (Ireland)',
+    defaultCategory: 'City Plaza',
+  },
+  'camsecure.co': {
+    operator: 'Camsecure Public Coastal, Lifeboat & Aerodrome Feeds (UK)',
+    officialSourceUrl: 'https://www.camsecure.co.uk/',
+    licenseTerms: 'Public UK Maritime, Aviation & Weather Feed',
+    defaultCategory: 'Port/Maritime',
+  },
+  'camstream.uk': {
+    operator: 'Looe Harbour Public Maritime Camera (UK)',
+    officialSourceUrl: 'https://looeharbour.com/',
+    licenseTerms: 'Looe Harbour Commissioners Public Live Feed (UK)',
+    defaultCategory: 'Port/Maritime',
+  },
+  'cam.visitthirsk.uk': {
+    operator: 'Visit Thirsk Municipal Market Place Camera (UK)',
+    officialSourceUrl: 'https://www.visitthirsk.uk/',
+    licenseTerms: 'Thirsk Public Civic Square Stream (UK)',
+    defaultCategory: 'City Plaza',
+  },
+  '5a6f905a69aae.streamlock.net': {
+    operator: 'Dawlish Coastal Rail & Marine Parade Public Cam (UK)',
+    officialSourceUrl: 'https://www.dawlishbeach.com/',
+    licenseTerms: 'Public Coastal Weather & Rail Corridor Stream (UK)',
+    defaultCategory: 'Port/Maritime',
+  },
+  '5fe4f07c28b74.streamlock.net': {
+    operator: 'Zell am See Alpine Municipal Weather Feed (Austria)',
+    officialSourceUrl: 'https://www.zellamsee-kaprun.com/',
+    licenseTerms: 'Public Alpine Weather Camera (Austria)',
+    defaultCategory: 'Weather/Mountain',
+  },
+  '565c3c746b763.streamlock.net': {
+    operator: 'Maastricht Municipal Plaza Stream (Netherlands)',
+    officialSourceUrl: 'https://www.bezoekmaastricht.nl/',
+    licenseTerms: 'Public Civic Square Stream (Netherlands)',
+    defaultCategory: 'City Plaza',
+  },
+  'stream.profi-net.sk': {
+    operator: 'Liptov / Tatralandia Alpine Weather Stream (Slovakia)',
+    officialSourceUrl: 'https://www.profi-net.sk/',
+    licenseTerms: 'Public Regional Alpine Stream (Slovakia)',
+    defaultCategory: 'Weather/Mountain',
+  },
+  'stream.iwcpinc.com': {
+    operator: 'Carlisle Bay Marine Weather Broadcast (Barbados)',
+    officialSourceUrl: 'https://www.iwcpinc.com/',
+    licenseTerms: 'Public Coastal Weather Feed (Barbados)',
+    defaultCategory: 'Port/Maritime',
+  },
+  'bm.isc.irk.ru': {
+    operator: 'Baikal Museum — Russian Academy of Sciences (Siberian Branch)',
+    officialSourceUrl: 'https://bm.isc.irk.ru/',
+    licenseTerms: 'Public Scientific Lake Baikal Observatory Stream',
+    defaultCategory: 'Weather/Mountain',
+  },
+  'sig1.vedge.infomaniak.com': {
+    operator: 'Services Industriels de Genève (SIG) — Jet d\'Eau Live',
+    officialSourceUrl: 'https://ww2.sig-ge.ch/',
+    licenseTerms: 'Public Geneva Civic Landmark Broadcast (Switzerland)',
+    defaultCategory: 'City Plaza',
+  },
+  'streaming.comunitatvalenciana.com': {
+    operator: 'Generalitat Valenciana — Comunitat Valenciana Official Webcams',
+    officialSourceUrl: 'https://www.comunitatvalenciana.com/',
+    licenseTerms: 'Public Regional Government Tourism & Coastal Feed (Spain)',
+    defaultCategory: 'Port/Maritime',
+  },
+  'streamer.devnet.rs': {
+    operator: 'Belgrade Trg Republike Civic Camera (Serbia)',
+    officialSourceUrl: 'https://www.beograd.rs/',
+    licenseTerms: 'Public Municipal Civic Square Broadcast (Serbia)',
+    defaultCategory: 'City Plaza',
+  },
 };
 
 function classifyCategory(rawRow, profile) {
@@ -393,6 +507,34 @@ async function probeStreamHealth(cam) {
         const text = headBuf.toString('utf8');
         if (!text.includes('#EXTM3U') && !ct.includes('mpegurl')) {
           status = ct.includes('html') ? 'access_restricted' : 'unsupported_format';
+        } else {
+          // Verify first child playlist / .ts / .m4s chunk actually responds 200 (eliminates phantom 200 masters pointing to 404 chunks)
+          const childUriLine = text
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .find((l) => l && !l.startsWith('#'));
+          if (!childUriLine) {
+            status = 'temporarily_unavailable';
+          } else {
+            try {
+              const childUrl = new URL(childUriLine, res.url || target).toString();
+              const childRes = await fetch(childUrl, {
+                method: 'GET',
+                headers: { 'User-Agent': 'ReticleOSINT-Audit/2.0', Range: 'bytes=0-1023' },
+                signal: ctrl.signal,
+              });
+              try { await childRes.body?.cancel(); } catch {}
+              const acao2 = (childRes.headers.get('access-control-allow-origin') || '').trim();
+              const cors2 = acao2 === '*' || acao2.includes('reticle');
+              if (!childRes.ok) {
+                status = childRes.status === 401 || childRes.status === 403 ? 'access_restricted' : 'temporarily_unavailable';
+              } else if (!cors2) {
+                return { status, httpStatus, corsPlayable: false, contentType: ct.split(';')[0] || 'unknown' };
+              }
+            } catch {
+              status = 'temporarily_unavailable';
+            }
+          }
         }
       } else if (cam.format === 'jpg') {
         const isJpeg = headBuf[0] === 0xff && headBuf[1] === 0xd8;
@@ -553,16 +695,22 @@ async function main() {
     selected.push(...sampleEqually(list, countryCap));
   }
 
-  // Probe up to 3 representative cameras per unique (host, format) endpoint cleanly with 6-way concurrency
+  // Probe ALL HLS streams individually so 0 stale/404 HLS channels get labeled verified_working!
+  // Plus probe up to 3 representative cameras per unique non-HLS (host, format) bucket.
   const hostFormatSamples = new Map();
+  const hlsTargets = [];
   for (const cam of selected) {
+    if (cam.format === 'hls') {
+      hlsTargets.push(cam);
+      continue;
+    }
     const key = `${cam.host}::${cam.format}`;
     if (!hostFormatSamples.has(key)) hostFormatSamples.set(key, []);
     if (hostFormatSamples.get(key).length < 3) hostFormatSamples.get(key).push(cam);
   }
 
-  const probeTargets = [...hostFormatSamples.values()].flat();
-  const probeResults = await runPool(probeTargets, 6, async (cam) => ({
+  const probeTargets = [...hlsTargets, ...[...hostFormatSamples.values()].flat()];
+  const probeResults = await runPool(probeTargets, 18, async (cam) => ({
     key: `${cam.host}::${cam.format}`,
     id: cam.id,
     ...(await probeStreamHealth(cam)),
@@ -580,11 +728,14 @@ async function main() {
     const samples = hostStatusSummary.get(key) || [];
     const exact = samples.find((s) => s.id === cam.id);
     const workingSample = samples.find((s) => s.status === 'verified_working');
-    const chosen = exact || workingSample || samples[0] || {
-      status: 'temporarily_unavailable',
-      httpStatus: 0,
-      corsPlayable: false,
-    };
+    const chosen =
+      cam.format === 'hls'
+        ? exact || { status: 'temporarily_unavailable', httpStatus: 0, corsPlayable: false }
+        : exact || workingSample || samples[0] || {
+            status: 'temporarily_unavailable',
+            httpStatus: 0,
+            corsPlayable: false,
+          };
     const { host: _omitHost, probeStatus: _omitProbe, ...clean } = cam;
     return {
       ...clean,

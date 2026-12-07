@@ -249,12 +249,18 @@ export class LiveHlsPlayerController {
 
     const hls = new Hls({
       enableWorker: true,
-      lowLatencyMode: true,
-      backBufferLength: 20,
-      maxBufferLength: 18,
-      maxMaxBufferLength: 36,
-      manifestLoadingTimeOut: 9000,
-      fragLoadingTimeOut: 10000,
+      lowLatencyMode: false,
+      capLevelToPlayerSize: true,
+      startLevel: 0,
+      abrEwmaDefaultEstimate: 1_200_000,
+      startFragPrefetch: true,
+      backBufferLength: 8,
+      maxBufferLength: 6,
+      maxMaxBufferLength: 12,
+      manifestLoadingTimeOut: 4500,
+      manifestLoadingMaxRetry: 1,
+      levelLoadingTimeOut: 5000,
+      fragLoadingTimeOut: 6500,
     });
     this.hlsInstance = hls;
 

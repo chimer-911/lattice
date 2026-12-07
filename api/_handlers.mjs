@@ -135,7 +135,11 @@ const AUDITED_AGENCY_SUFFIXES = [
   'sha.maryland.gov', 'vdotcameras.com', 'deldot.gov', 'goakamai.org',
   'nps.gov', 'seattle.gov', 'trimarc.org', 'klcg.gov.tw', 'hessen.de',
   'cianjurkab.go.id', 'magelangkota.go.id', 'tasikmalayakota.go.id', 'padang.go.id',
-  'mississauga.ca',
+  'mississauga.ca', 'quanteec.com', '1000eyes.de', 'livespotting.com',
+  'webcamera.pl', 'toya.net.pl', 'evercam.io', 'camsecure.co',
+  'camstream.uk', 'visitthirsk.uk', 'streamlock.net', 'profi-net.sk',
+  'iwcpinc.com', 'isc.irk.ru', 'infomaniak.com', 'comunitatvalenciana.com',
+  'devnet.rs',
 ];
 
 function getAllowedHosts() {
@@ -1149,7 +1153,8 @@ export async function handleIntelProxy(req, res) {
       const qs = String(q.q || '').trim().slice(0, 140);
       if (!qs) return sendJson(res, 200, { places: [] }, 60);
       const runLookup = async (term) => {
-        const [nomR, phoR] = await Promise.all([
+        const arcUrl = `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&maxLocations=6&outFields=Match_addr,Addr_type,Country,Type&SingleLine=${encodeURIComponent(term)}`;
+        const [nomR, phoR, arcR] = await Promise.all([
           fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=6&q=${encodeURIComponent(term)}`, {
             headers: {
               'User-Agent': 'ReticleOpenSituationalPlatform/2.0',
@@ -1161,9 +1166,29 @@ export async function handleIntelProxy(req, res) {
             headers: { 'Accept-Language': 'en,en-US;q=0.9' },
             signal: AbortSignal.timeout(4500),
           }).catch(() => null),
+          fetch(arcUrl, {
+            signal: AbortSignal.timeout(4500),
+          }).catch(() => null),
         ]);
-        const anyOk = Boolean(nomR?.ok || phoR?.ok);
+        const anyOk = Boolean(nomR?.ok || phoR?.ok || arcR?.ok);
         const places = [];
+        const arc = arcR?.ok ? await arcR.json().catch(() => ({})) : {};
+        for (const c of arc.candidates || []) {
+          const lat = Number(c.location?.y);
+          const lon = Number(c.location?.x);
+          const lbl = c.attributes?.Match_addr || c.address;
+          if (lbl && Number.isFinite(lat) && Number.isFinite(lon) && Number(c.score || 0) >= 65) {
+            if (!places.some((x) => Math.hypot(x.lat - lat, x.lon - lon) < 0.002)) {
+              places.push({
+                name: lbl,
+                lat,
+                lon,
+                type: c.attributes?.Type || c.attributes?.Addr_type || 'poi',
+                countryCode: c.attributes?.Country ? String(c.attributes.Country).slice(0, 3).toUpperCase() : undefined,
+              });
+            }
+          }
+        }
         const pho = phoR?.ok ? await phoR.json().catch(() => ({})) : {};
         for (const f of pho.features || []) {
           const coords = f.geometry?.coordinates;

@@ -142,15 +142,25 @@ export class CommandPalette {
         }
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        const curQuery = this.inputEl?.value.trim() || '';
         if (this.hasAiAction() && this.activeIdx === combinedHits.length) {
-          void this.triggerAiQuery(this.inputEl?.value.trim() || '');
+          void this.triggerAiQuery(curQuery);
           return;
         }
         const selected = combinedHits[this.activeIdx];
         if (selected) {
           this.selectHit(selected);
+        } else if (this.remoteLoading && curQuery.length >= 3) {
+          if (this.remoteTimer !== null) {
+            window.clearTimeout(this.remoteTimer);
+            this.remoteTimer = null;
+          }
+          void this.fetchWorldwidePlaces(curQuery).then(() => {
+            const fresh = this.getCombinedHits()[0];
+            if (fresh) this.selectHit(fresh);
+          });
         } else if (this.hasAiAction()) {
-          void this.triggerAiQuery(this.inputEl?.value.trim() || '');
+          void this.triggerAiQuery(curQuery);
         }
       }
     });
@@ -198,7 +208,7 @@ export class CommandPalette {
       this.remoteLoading = true;
       this.remoteTimer = window.setTimeout(() => {
         void this.fetchWorldwidePlaces(trimmed);
-      }, 240);
+      }, 130);
     } else {
       this.remoteHits = [];
       this.remoteLoading = false;
