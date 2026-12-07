@@ -1587,6 +1587,30 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(cmdTs).toContain('data-cmd-ai');
     expect(cmdTs).toContain('latticeCmdAiCard');
   });
+
+  it('Live Video Intelligence Stage 4: Adaptive HLS player classifies errors honestly and tears down without leaks', async () => {
+    const { classifyPlaybackFailureHealth } = await import('../src/components/LiveVideoPlayer');
+
+    expect(classifyPlaybackFailureHealth(401, true)).toBe('ACCESS RESTRICTED');
+    expect(classifyPlaybackFailureHealth(403, true)).toBe('ACCESS RESTRICTED');
+    expect(classifyPlaybackFailureHealth(404, true)).toBe('OFFLINE');
+    expect(classifyPlaybackFailureHealth(410, true)).toBe('OFFLINE');
+    expect(classifyPlaybackFailureHealth(502, true)).toBe('PROVIDER ERROR');
+    expect(classifyPlaybackFailureHealth(0, false)).toBe('RECONNECTING');
+    expect(classifyPlaybackFailureHealth(0, true)).toBe('OFFLINE');
+
+    const playerTs = fs.readFileSync(path.join(ROOT, 'src/components/LiveVideoPlayer.ts'), 'utf8');
+    const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    const mainTs = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
+
+    expect(playerTs).toContain("import('hls.js')");
+    expect(playerTs).toContain('captureFrameDataUrl');
+    expect(playerTs).toContain('this.hlsInstance.destroy()');
+    expect(inspTs).toContain('latticeHlsStage');
+    expect(inspTs).toContain('inspectorReconSlot');
+    expect(mainTs).toContain('destroyActiveHlsPlayer');
+    expect(mainTs).toContain('mountHlsStageIfNeeded');
+  });
 });
 
 void haversineKm;

@@ -1,7 +1,7 @@
 import './styles/lattice-shell.css';
 import { decodeWorldTopology, haversineKm, type DecodedCountry } from './core/geo';
 import { computeSolarTerminatorPolygon } from './core/solar';
-import { formatTabularNum } from './core/format';
+import { escapeHtml, formatTabularNum } from './core/format';
 import { normalizeGlobalEvents, type RawQuakeItem } from './core/events';
 import { detectGnssIntegrityZones } from './core/mobility';
 import { findOverpasses } from './core/orbital';
@@ -18,11 +18,13 @@ import { CommandPalette } from './components/CommandPalette';
 import {
   getEntityLatLon,
   renderEntityInspectorTab,
+  renderLiveSpatialReconSection,
   type EntityContextData,
   type LiveLocationTelemetry,
   type RelatedJumpTarget,
   type SelectedLatticeEntity,
 } from './components/EntityInspector';
+import { LiveHlsPlayerController } from './components/LiveVideoPlayer';
 import { SourcesModal } from './components/SourcesModal';
 import { VideoExplorerDrawer } from './components/VideoExplorerDrawer';
 import { LandingHero } from './components/LandingHero';
@@ -76,6 +78,16 @@ export async function bootLattice(): Promise<void> {
   let activeJumpTargets = new Map<string, RelatedJumpTarget>();
   let activeBriefMd = '';
   let lastAdsbScan: { lat: number; lon: number; ts: number } | null = null;
+  let activeHlsPlayer: LiveHlsPlayerController | null = null;
+  let activeHlsStreamId: string | null = null;
+
+  const destroyActiveHlsPlayer = () => {
+    if (activeHlsPlayer) {
+      activeHlsPlayer.destroy();
+      activeHlsPlayer = null;
+    }
+    activeHlsStreamId = null;
+  };
 
   const feedCache: PerspectiveFeedCache = {
     allEvents: [],
@@ -196,9 +208,79 @@ export async function bootLattice(): Promise<void> {
     }
   };
 
+  const mountHlsStageIfNeeded = () => {
+    if (shell.getState().inspectorTab !== 'overview' || selectedEntity?.kind !== 'camera' || selectedEntity.camera.format !== 'hls') {
+      destroyActiveHlsPlayer();
+      return;
+    }
+    const cam = selectedEntity.camera;
+    const stageEl = shell.getInspectorBody()?.querySelector<HTMLElement>('#latticeHlsStage');
+    if (!stageEl) return;
+    if (activeHlsPlayer && activeHlsStreamId === cam.id) return;
+    destroyActiveHlsPlayer();
+    activeHlsStreamId = cam.id;
+    activeHlsPlayer = new LiveHlsPlayerController(stageEl, {
+      streamId: cam.id,
+      sourceUrl: cam.streamUrl,
+      proxiedUrl: `/api/cam?url=${encodeURIComponent(cam.streamUrl)}`,
+      preferProxy: !cam.corsPlayable,
+    });
+  };
+
   const renderCurrentInspector = (tab: InspectorSectionId = shell.getState().inspectorTab) => {
     if (!selectedEntity) return;
     const pos = getEntityLatLon(selectedEntity);
+    const bodyEl = shell.getInspectorBody();
+    const curCam = selectedEntity.kind === 'camera' ? selectedEntity.camera : null;
+    const isSamePlayingHls =
+      tab === 'overview' &&
+      curCam !== null &&
+      curCam.format === 'hls' &&
+      activeHlsPlayer !== null &&
+      activeHlsStreamId === curCam.id &&
+      Boolean(bodyEl?.querySelector('#latticeHlsStage'));
+
+    if (isSamePlayingHls && bodyEl && curCam) {
+      const reconHost = bodyEl.querySelector('#inspectorReconSlot');
+      if (reconHost) {
+        reconHost.outerHTML = renderLiveSpatialReconSection(liveTelemetry);
+        wireReconActionButtons(bodyEl);
+      }
+      const probe = liveTelemetry?.hlsProbe?.streamId === curCam.id ? liveTelemetry.hlsProbe : undefined;
+      const probeBtn = bodyEl.querySelector<HTMLButtonElement>('#btnVerifyHlsHealth');
+      const badgeEl = bodyEl.querySelector<HTMLElement>('#hlsHealthBadge');
+      const summaryEl = bodyEl.querySelector<HTMLElement>('#hlsProbeSummaryText');
+      const auditEl = bodyEl.querySelector<HTMLElement>('#hlsLastAuditCell');
+      if (probeBtn) {
+        probeBtn.disabled = Boolean(probe?.loading);
+        probeBtn.textContent = probe?.loading ? 'Probing...' : 'Verify Manifest Health';
+      }
+      if (badgeEl && probe) {
+        badgeEl.textContent = probe.loading
+          ? 'PROBING UPSTREAM .M3U8...'
+          : probe.result
+            ? `HEALTH: ${probe.result.playbackHealth}`
+            : 'STREAM: ADAPTIVE HLS';
+        const clr = probe.result
+          ? probe.result.playbackHealth === 'LIVE'
+            ? '#34d399'
+            : probe.result.playbackHealth === 'ACCESS RESTRICTED'
+              ? 'var(--tone-amber)'
+              : 'var(--tone-alert)'
+          : 'var(--neon-cyan)';
+        badgeEl.style.color = clr;
+        badgeEl.style.borderColor = clr;
+      }
+      if (summaryEl && probe?.result) {
+        summaryEl.innerHTML = `<strong>${escapeHtml(probe.result.reason)}</strong> · ${probe.result.isMasterPlaylist ? `${probe.result.variantCount} variant(s)` : `${probe.result.segmentCount} active segment(s)`} · ${probe.result.latencyMs}ms upstream RTT.`;
+      }
+      if (auditEl && probe?.result?.checkedAt) {
+        auditEl.textContent = `${probe.result.checkedAt.replace('T', ' ').slice(0, 19)} UTC`;
+      }
+      return;
+    }
+
+    destroyActiveHlsPlayer();
     const rendered = renderEntityInspectorTab(selectedEntity, tab, {
       powerByCountryFuel: powerData?.byCountryFuel,
       allCities: citiesList,
@@ -222,6 +304,52 @@ export async function bootLattice(): Promise<void> {
       mobilePane: window.innerWidth <= 900 ? 'inspector' : shell.getState().mobilePane,
     });
     wireInspectorDynamicButtons();
+    mountHlsStageIfNeeded();
+  };
+
+  const wireReconActionButtons = (body: HTMLElement) => {
+    body.querySelector('#btnScanAirspace')?.addEventListener('click', async () => {
+      if (!selectedEntity) return;
+      const targetEntity = selectedEntity;
+      const pos = getEntityLatLon(targetEntity);
+      liveTelemetry = { ...(liveTelemetry || {}), airspaceLoading: true };
+      renderCurrentInspector('overview');
+      const tracks = await refreshAirspaceAt(pos.lat, pos.lon, 150, feedCache, globe);
+      if (selectedEntity !== targetEntity) return;
+      const zones = detectGnssIntegrityZones(tracks);
+      const degCount = zones.reduce((acc, z) => acc + z.degradedAc, 0);
+      globe?.updateState({
+        layers: { flights: true },
+        data: { flights: tracks, proximityCenter: { lat: pos.lat, lon: pos.lon, radiusKm: 278 } },
+      });
+      liveTelemetry = {
+        ...(liveTelemetry || {}),
+        airspaceLoading: false,
+        localFlights: tracks,
+        gnssDegradedCount: degCount,
+      };
+      renderCurrentInspector('overview');
+    });
+
+    body.querySelector('#btnFetchStac')?.addEventListener('click', async () => {
+      if (!selectedEntity) return;
+      const targetEntity = selectedEntity;
+      const pos = getEntityLatLon(targetEntity);
+      liveTelemetry = { ...(liveTelemetry || {}), stacLoading: true };
+      renderCurrentInspector('overview');
+      try {
+        const res = await fetchStacFootprints(pos.lat, pos.lon);
+        if (selectedEntity !== targetEntity) return;
+        liveTelemetry = {
+          ...(liveTelemetry || {}),
+          stacLoading: false,
+          stacScenes: res.value?.items || [],
+        };
+      } catch {
+        liveTelemetry = { ...(liveTelemetry || {}), stacLoading: false, stacScenes: [] };
+      }
+      renderCurrentInspector('overview');
+    });
   };
 
   const wireInspectorDynamicButtons = () => {
@@ -331,52 +459,11 @@ export async function bootLattice(): Promise<void> {
       if (stamp) stamp.textContent = `Refreshed ${new Date().toISOString().slice(11, 19)} UTC`;
     });
 
-    body.querySelector('#btnScanAirspace')?.addEventListener('click', async () => {
-      if (!selectedEntity) return;
-      const targetEntity = selectedEntity;
-      const pos = getEntityLatLon(targetEntity);
-      liveTelemetry = { ...(liveTelemetry || {}), airspaceLoading: true };
-      renderCurrentInspector('overview');
-      const tracks = await refreshAirspaceAt(pos.lat, pos.lon, 150, feedCache, globe);
-      if (selectedEntity !== targetEntity) return;
-      const zones = detectGnssIntegrityZones(tracks);
-      const degCount = zones.reduce((acc, z) => acc + z.degradedAc, 0);
-      globe?.updateState({
-        layers: { flights: true },
-        data: { flights: tracks, proximityCenter: { lat: pos.lat, lon: pos.lon, radiusKm: 278 } },
-      });
-      liveTelemetry = {
-        ...(liveTelemetry || {}),
-        airspaceLoading: false,
-        localFlights: tracks,
-        gnssDegradedCount: degCount,
-      };
-      renderCurrentInspector('overview');
-    });
-
-    body.querySelector('#btnFetchStac')?.addEventListener('click', async () => {
-      if (!selectedEntity) return;
-      const targetEntity = selectedEntity;
-      const pos = getEntityLatLon(targetEntity);
-      liveTelemetry = { ...(liveTelemetry || {}), stacLoading: true };
-      renderCurrentInspector('overview');
-      try {
-        const res = await fetchStacFootprints(pos.lat, pos.lon);
-        if (selectedEntity !== targetEntity) return;
-        liveTelemetry = {
-          ...(liveTelemetry || {}),
-          stacLoading: false,
-          stacScenes: res.value?.items || [],
-        };
-      } catch {
-        liveTelemetry = { ...(liveTelemetry || {}), stacLoading: false, stacScenes: [] };
-      }
-      renderCurrentInspector('overview');
-    });
+    wireReconActionButtons(body);
   };
 
   const loadLocationLiveTelemetry = async (target: SelectedLatticeEntity, lat: number, lon: number, newsQuery: string) => {
-    liveTelemetry = { loading: true };
+    liveTelemetry = { ...(liveTelemetry || {}), loading: true };
     if (shell.getState().inspectorTab === 'overview') renderCurrentInspector('overview');
 
     const [wxJson, elevRes, newsJson, omms] = await Promise.all([
@@ -408,6 +495,7 @@ export async function bootLattice(): Promise<void> {
     const overpasses = omms.length ? findOverpasses(omms, lat, lon, 1600, 3, new Date()) : [];
 
     liveTelemetry = {
+      ...(liveTelemetry || {}),
       loading: false,
       weatherText,
       aqiText,
@@ -419,6 +507,7 @@ export async function bootLattice(): Promise<void> {
   };
 
   const selectEntity = (ent: SelectedLatticeEntity) => {
+    destroyActiveHlsPlayer();
     selectedEntity = ent;
     asyncCountryDetail = undefined;
     asyncPortSeries = undefined;
@@ -683,11 +772,13 @@ export async function bootLattice(): Promise<void> {
       onProbeModeChange: (enabled) => globe?.setPickCoordinateMode(enabled),
       onSyncNow: () => void runLivePulseSync(true),
       onResetGlobal: () => {
+        destroyActiveHlsPlayer();
         selectedEntity = null;
         globe?.updateState({ data: { proximityCenter: null, arcs: [] } });
         globe?.resetGlobalView();
       },
       onCloseInspector: () => {
+        destroyActiveHlsPlayer();
         selectedEntity = null;
         globe?.highlightCountry('');
         globe?.updateState({ data: { proximityCenter: null } });

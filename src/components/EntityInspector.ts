@@ -487,7 +487,7 @@ export function renderEntityInspectorTab(
         ? 'PROBING UPSTREAM .M3U8...'
         : probeRes
           ? `HEALTH: ${probeRes.playbackHealth}`
-          : 'HEALTH: READY TO VERIFY';
+          : 'STREAM: ADAPTIVE HLS';
       const healthColor = probeRes
         ? probeRes.playbackHealth === 'LIVE'
           ? '#34d399'
@@ -498,31 +498,23 @@ export function renderEntityInspectorTab(
       return wrapWithRecon(`
         <div class="flat-section">
           <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Stage 3 Verified Live Video Feed (HLS)</span>
+            <span>Stage 4 Live Adaptive Video (HLS)</span>
             <button type="button" class="util-btn" id="btnVerifyHlsHealth" ${probe?.loading ? 'disabled' : ''} style="height:22px;padding:0 9px;font-size:11px;">
               ${probe?.loading ? 'Probing...' : 'Verify Manifest Health'}
             </button>
           </div>
-          <div class="cam-frame-box" style="padding:14px 12px;border-left:2px solid ${healthColor};">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+          <div id="latticeHlsStage" data-hls-id="${escapeHtml(cam.id)}"></div>
+          <div class="cam-frame-box" id="hlsProbeMetaBox" style="margin-top:8px;padding:10px 12px;border-left:2px solid ${healthColor};">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;flex-wrap:wrap;">
               <span class="epistemic-pill">PROTOCOL: HLS (.M3U8)</span>
               <span class="epistemic-pill" id="hlsHealthBadge" style="color:${healthColor};border-color:${healthColor};">${escapeHtml(healthLabel)}</span>
             </div>
-            <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
+            <div id="hlsProbeSummaryText" style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;">
               ${probeRes
-                ? `<strong>${escapeHtml(probeRes.reason)}</strong> · Rewritten HLS playlist proxy armed for adaptive streaming (${probeRes.latencyMs}ms upstream RTT).`
-                : `Authorized continuous live video source registered for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is disabled. Run a live upstream manifest check or launch the Stage 4 adaptive player.`
+                ? `<strong>${escapeHtml(probeRes.reason)}</strong> · ${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`} · ${probeRes.latencyMs}ms upstream RTT.`
+                : `Authorized live video feed for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is strictly disabled.`
               }
             </div>
-            ${probeRes && probeRes.formatOk ? `
-              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--text-muted);" class="tabular">
-                <span>Type: ${probeRes.isMasterPlaylist ? 'Adaptive Master' : 'Media Playlist'}</span>
-                <span>·</span>
-                <span>${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`}</span>
-                ${probeRes.targetDurationSec ? `<span>· Target ${probeRes.targetDurationSec}s</span>` : ''}
-                <span>· Checked ${escapeHtml(probeRes.checkedAt.slice(11, 19))} UTC</span>
-              </div>
-            ` : ''}
           </div>
           <table class="kv-table">
             <tbody>
@@ -530,7 +522,7 @@ export function renderEntityInspectorTab(
               <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
               <tr><td>License &amp; terms</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
               <tr><td>Proxy playlist</td><td class="tabular">/api/cam?url=… (${escapeHtml(new URL(cam.streamUrl).hostname)})</td></tr>
-              <tr><td>Last probe audit</td><td class="tabular">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Unknown')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
+              <tr><td>Last probe audit</td><td class="tabular" id="hlsLastAuditCell">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Unknown')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
               <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
             </tbody>
           </table>
@@ -740,12 +732,13 @@ export function renderEntityInspectorTab(
     `);
 }
 
-function renderLiveSpatialReconSection(live: EntityContextData['liveTelemetry']): string {
+export function renderLiveSpatialReconSection(live: EntityContextData['liveTelemetry']): string {
   const flights = live?.localFlights || [];
   const stac = live?.stacScenes || [];
   const overpasses = live?.overpasses || [];
 
   return `
+    <div id="inspectorReconSlot">
     <div class="flat-section">
       <div class="flat-label">Live environment &amp; orbital windows</div>
       <table class="kv-table">
@@ -822,6 +815,7 @@ function renderLiveSpatialReconSection(live: EntityContextData['liveTelemetry'])
             </div>`
           : ''
       }
+    </div>
     </div>
   `;
 }
