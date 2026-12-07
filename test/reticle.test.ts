@@ -1538,6 +1538,55 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(css).toContain('.vx-dialog');
     expect(css).toContain('.vx-body-grid');
   });
+
+  it('Live Video Intelligence Stage 3 & Universal Search: HLS manifest classification, proxy allowlist & worldwide OSM/AI search', async () => {
+    // @ts-ignore JS handler module tested directly
+    const { classifyHlsManifestResponse } = await import('../api/_handlers.mjs');
+
+    const masterRes = classifyHlsManifestResponse({
+      status: 200,
+      bodyText: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=3480264\nchunklist.m3u8\n',
+      latencyMs: 120,
+      finalUrl: 'https://webvideo.mississauga.ca/StageWebcam/playlist.m3u8',
+    });
+    expect(masterRes.playbackHealth).toBe('LIVE');
+    expect(masterRes.isMasterPlaylist).toBe(true);
+    expect(masterRes.variantCount).toBe(1);
+
+    const mediaRes = classifyHlsManifestResponse({
+      status: 200,
+      bodyText: '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n',
+      latencyMs: 95,
+      finalUrl: 'https://kamera.vegvesen.no/test/playlist.m3u8',
+    });
+    expect(mediaRes.playbackHealth).toBe('LIVE');
+    expect(mediaRes.segmentCount).toBe(2);
+    expect(mediaRes.targetDurationSec).toBe(6);
+
+    expect(
+      classifyHlsManifestResponse({ status: 403, bodyText: 'Forbidden', latencyMs: 40, finalUrl: '' }).playbackHealth,
+    ).toBe('ACCESS RESTRICTED');
+    expect(
+      classifyHlsManifestResponse({ status: 404, bodyText: 'Not Found', latencyMs: 35, finalUrl: '' }).playbackHealth,
+    ).toBe('OFFLINE');
+    expect(
+      classifyHlsManifestResponse({ status: 200, bodyText: '<html>not hls</html>', latencyMs: 50, finalUrl: '' }).playbackHealth,
+    ).toBe('OFFLINE');
+    expect(
+      classifyHlsManifestResponse({ status: 503, bodyText: 'Busy', latencyMs: 80, finalUrl: '' }).playbackHealth,
+    ).toBe('PROVIDER ERROR');
+
+    const handlersJs = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    expect(handlersJs).toContain("if (route === 'video-health')");
+    expect(handlersJs).toContain('isPrivateOrInternalHostname');
+
+    const cmdTs = fs.readFileSync(path.join(ROOT, 'src/components/CommandPalette.ts'), 'utf8');
+    expect(cmdTs).toContain('/api/v1/nominatim?q=');
+    expect(cmdTs).toContain('clusterPlaceCandidates');
+    expect(cmdTs).toContain('/api/v1/brief');
+    expect(cmdTs).toContain('data-cmd-ai');
+    expect(cmdTs).toContain('latticeCmdAiCard');
+  });
 });
 
 void haversineKm;

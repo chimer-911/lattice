@@ -5,7 +5,7 @@ import {
   getCountryLiveVideoCoverage,
   type LiveVideoSource,
 } from '../core/liveVideo';
-import { queryLiveVideoSources } from '../services/videoRegistryService';
+import { queryLiveVideoSources, verifyLiveStreamManifest } from '../services/videoRegistryService';
 import type { CountryMeta } from '../types/domain';
 
 export interface VideoExplorerCallbacks {
@@ -212,7 +212,7 @@ export class VideoExplorerDrawer {
                           <article class="vx-feed-card">
                             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
                               <span class="epistemic-pill">HLS &middot; ${escapeHtml(src.countryCode)}</span>
-                              <span class="mono-meta" style="font-size:10.5px;color:var(--tone-media);">${escapeHtml(src.playbackHealth)}</span>
+                              <span class="mono-meta" data-vx-health="${escapeHtml(src.sourceId)}" style="font-size:10.5px;color:${src.playbackHealth === 'LIVE' ? '#34d399' : src.playbackHealth === 'ACCESS RESTRICTED' ? 'var(--tone-amber)' : 'var(--tone-media)'};">${escapeHtml(src.playbackHealth)}</span>
                             </div>
                             <div style="font-weight:600;font-size:13px;color:var(--text-primary);margin-bottom:2px;">${escapeHtml(src.locationName)}</div>
                             <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;">
@@ -224,7 +224,8 @@ export class VideoExplorerDrawer {
                             </div>
                             <div style="display:flex;gap:6px;flex-wrap:wrap;">
                               <button type="button" class="util-btn active" data-vx-inspect="${escapeHtml(src.sourceId)}">Inspect</button>
-                              <button type="button" class="util-btn" data-vx-locate="${escapeHtml(src.sourceId)}">Locate on Globe</button>
+                              <button type="button" class="util-btn" data-vx-probe="${escapeHtml(src.sourceId)}">Verify Health</button>
+                              <button type="button" class="util-btn" data-vx-locate="${escapeHtml(src.sourceId)}">Locate</button>
                             </div>
                           </article>`,
                       )
@@ -322,6 +323,32 @@ export class VideoExplorerDrawer {
           this.close();
           this.callbacks.onInspectSource(found);
         }
+      });
+    });
+
+    box.querySelectorAll<HTMLElement>('[data-vx-probe]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = b.getAttribute('data-vx-probe');
+        const found = this.sources.find((s) => s.sourceId === id);
+        if (!found) return;
+        const btn = b as HTMLButtonElement;
+        btn.disabled = true;
+        btn.textContent = 'Probing...';
+        const res = await verifyLiveStreamManifest(found);
+        found.playbackHealth = res.playbackHealth;
+        found.lastVerifiedAt = res.checkedAt;
+        const badge = box.querySelector<HTMLElement>(`[data-vx-health="${CSS.escape(found.sourceId)}"]`);
+        if (badge) {
+          badge.textContent = `${res.playbackHealth} · ${res.latencyMs}ms`;
+          badge.style.color =
+            res.playbackHealth === 'LIVE'
+              ? '#34d399'
+              : res.playbackHealth === 'ACCESS RESTRICTED'
+                ? 'var(--tone-amber)'
+                : 'var(--tone-alert)';
+        }
+        btn.disabled = false;
+        btn.textContent = 'Re-verify';
       });
     });
 

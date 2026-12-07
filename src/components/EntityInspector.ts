@@ -4,6 +4,7 @@ import { getCountryLiveVideoCoverage, NO_LIVE_VIDEO_MESSAGE, type LiveVideoSourc
 import type { NormalizedAirTrack } from '../core/mobility';
 import type { PropagatedSatellite } from '../core/orbital';
 import { buildCameraCoverageMessage, formatCameraMediaSrc } from '../services/camerasService';
+import type { LiveManifestProbeResult } from '../services/videoRegistryService';
 import type { InspectorSectionId } from '../shell/LatticeShell';
 import type {
   CanonicalEvent,
@@ -38,6 +39,11 @@ export interface LiveLocationTelemetry {
   stacLoading?: boolean;
   stacScenes?: Array<{ id?: string; datetime?: string; cloudCover?: number; preview?: string; mgrs?: string }>;
   newsItems?: Array<{ title: string; link: string; pubDate: string; source: string }>;
+  hlsProbe?: {
+    streamId?: string;
+    loading: boolean;
+    result?: LiveManifestProbeResult;
+  };
 }
 
 export interface EntityContextData {
@@ -475,24 +481,56 @@ export function renderEntityInspectorTab(
     const isHls = cam.format === 'hls';
     const mediaUrl = formatCameraMediaSrc(cam);
     if (isHls) {
+      const probe = ctx.liveTelemetry?.hlsProbe?.streamId === cam.id ? ctx.liveTelemetry.hlsProbe : undefined;
+      const probeRes = probe?.result;
+      const healthLabel = probe?.loading
+        ? 'PROBING UPSTREAM .M3U8...'
+        : probeRes
+          ? `HEALTH: ${probeRes.playbackHealth}`
+          : 'HEALTH: READY TO VERIFY';
+      const healthColor = probeRes
+        ? probeRes.playbackHealth === 'LIVE'
+          ? '#34d399'
+          : probeRes.playbackHealth === 'ACCESS RESTRICTED'
+            ? 'var(--tone-amber)'
+            : 'var(--tone-alert)'
+        : 'var(--neon-cyan)';
       return wrapWithRecon(`
         <div class="flat-section">
-          <div class="flat-label">Stage 1 Verified Live Video Feed (HLS)</div>
-          <div class="cam-frame-box" style="padding:14px 12px;border-left:2px solid var(--neon-cyan);">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Stage 3 Verified Live Video Feed (HLS)</span>
+            <button type="button" class="util-btn" id="btnVerifyHlsHealth" ${probe?.loading ? 'disabled' : ''} style="height:22px;padding:0 9px;font-size:11px;">
+              ${probe?.loading ? 'Probing...' : 'Verify Manifest Health'}
+            </button>
+          </div>
+          <div class="cam-frame-box" style="padding:14px 12px;border-left:2px solid ${healthColor};">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;flex-wrap:wrap;">
               <span class="epistemic-pill">PROTOCOL: HLS (.M3U8)</span>
-              <span class="epistemic-pill" style="color:var(--tone-media);">HEALTH: UNAVAILABLE (STAGE 4 PLAYER)</span>
+              <span class="epistemic-pill" id="hlsHealthBadge" style="color:${healthColor};border-color:${healthColor};">${escapeHtml(healthLabel)}</span>
             </div>
             <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
-              Authorized continuous live video source registered for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is disabled. Interactive HLS adaptive player activates in Stage 4.
+              ${probeRes
+                ? `<strong>${escapeHtml(probeRes.reason)}</strong> · Rewritten HLS playlist proxy armed for adaptive streaming (${probeRes.latencyMs}ms upstream RTT).`
+                : `Authorized continuous live video source registered for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is disabled. Run a live upstream manifest check or launch the Stage 4 adaptive player.`
+              }
             </div>
+            ${probeRes && probeRes.formatOk ? `
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--text-muted);" class="tabular">
+                <span>Type: ${probeRes.isMasterPlaylist ? 'Adaptive Master' : 'Media Playlist'}</span>
+                <span>·</span>
+                <span>${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`}</span>
+                ${probeRes.targetDurationSec ? `<span>· Target ${probeRes.targetDurationSec}s</span>` : ''}
+                <span>· Checked ${escapeHtml(probeRes.checkedAt.slice(11, 19))} UTC</span>
+              </div>
+            ` : ''}
           </div>
           <table class="kv-table">
             <tbody>
               <tr><td>Provider</td><td>${escapeHtml(cam.operator)}</td></tr>
               <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
               <tr><td>License &amp; terms</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
-              <tr><td>Last probe audit</td><td class="tabular">${escapeHtml((cam.lastCheckedAt || 'Unknown').replace('T', ' ').slice(0, 16))} UTC</td></tr>
+              <tr><td>Proxy playlist</td><td class="tabular">/api/cam?url=… (${escapeHtml(new URL(cam.streamUrl).hostname)})</td></tr>
+              <tr><td>Last probe audit</td><td class="tabular">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Unknown')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
               <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
             </tbody>
           </table>

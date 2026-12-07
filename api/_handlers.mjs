@@ -160,17 +160,127 @@ export function resetAllowedCamHostsCache() {
   ALLOWED_CAM_HOSTS = null;
 }
 
+function isPrivateOrInternalHostname(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|fc00:|fe80:)/.test(h)) {
+    return true;
+  }
+  return h.endsWith('.local') || h.endsWith('.internal');
+}
+
 export function isCameraTargetAllowed(targetUrl) {
   const h = targetUrl.hostname.toLowerCase();
-  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|fc00:|fe80:)/.test(h)) {
+  if (isPrivateOrInternalHostname(h)) {
     return false;
   }
-  if (h.endsWith('.local') || h.endsWith('.internal')) return false;
   if (h === 's3-eu-west-1.amazonaws.com') {
     return targetUrl.pathname.startsWith('/jamcams.tfl.gov.uk/');
   }
   if (getAllowedHosts().has(h)) return true;
   return AUDITED_AGENCY_SUFFIXES.some((sfx) => h === sfx || h.endsWith('.' + sfx));
+}
+
+export function classifyHlsManifestResponse({ status, bodyText, latencyMs, checkedAt, finalUrl }) {
+  const checked = checkedAt || new Date().toISOString();
+  if (status === 401 || status === 403) {
+    return {
+      playbackHealth: 'ACCESS RESTRICTED',
+      httpStatus: status,
+      latencyMs,
+      checkedAt: checked,
+      finalUrl,
+      isMasterPlaylist: false,
+      variantCount: 0,
+      segmentCount: 0,
+      targetDurationSec: null,
+      formatOk: false,
+      reason: `Upstream provider denied stream access (HTTP ${status})`,
+    };
+  }
+  if (status === 404 || status === 410) {
+    return {
+      playbackHealth: 'OFFLINE',
+      httpStatus: status,
+      latencyMs,
+      checkedAt: checked,
+      finalUrl,
+      isMasterPlaylist: false,
+      variantCount: 0,
+      segmentCount: 0,
+      targetDurationSec: null,
+      formatOk: false,
+      reason: `Stream manifest endpoint unavailable (HTTP ${status})`,
+    };
+  }
+  if (status >= 500) {
+    return {
+      playbackHealth: 'PROVIDER ERROR',
+      httpStatus: status,
+      latencyMs,
+      checkedAt: checked,
+      finalUrl,
+      isMasterPlaylist: false,
+      variantCount: 0,
+      segmentCount: 0,
+      targetDurationSec: null,
+      formatOk: false,
+      reason: `Upstream provider returned HTTP ${status}`,
+    };
+  }
+  const text = String(bodyText || '');
+  const hasHeader = text.includes('#EXTM3U');
+  if (!hasHeader) {
+    return {
+      playbackHealth: 'OFFLINE',
+      httpStatus: status,
+      latencyMs,
+      checkedAt: checked,
+      finalUrl,
+      isMasterPlaylist: false,
+      variantCount: 0,
+      segmentCount: 0,
+      targetDurationSec: null,
+      formatOk: false,
+      reason: 'Upstream response did not contain an #EXTM3U HLS playlist header',
+    };
+  }
+  const variantMatches = text.match(/#EXT-X-STREAM-INF:/g) || [];
+  const segmentMatches = text.match(/#EXTINF:/g) || [];
+  const durMatch = text.match(/#EXT-X-TARGETDURATION:(\d+(?:\.\d+)?)/i);
+  const variantCount = variantMatches.length;
+  const segmentCount = segmentMatches.length;
+  const isMasterPlaylist = variantCount > 0;
+  const targetDurationSec = durMatch ? Number(durMatch[1]) : null;
+  if (variantCount === 0 && segmentCount === 0) {
+    return {
+      playbackHealth: 'OFFLINE',
+      httpStatus: status,
+      latencyMs,
+      checkedAt: checked,
+      finalUrl,
+      isMasterPlaylist: false,
+      variantCount: 0,
+      segmentCount: 0,
+      targetDurationSec,
+      formatOk: true,
+      reason: 'Manifest header present but zero variants or media segments advertised',
+    };
+  }
+  return {
+    playbackHealth: 'LIVE',
+    httpStatus: status,
+    latencyMs,
+    checkedAt: checked,
+    finalUrl,
+    isMasterPlaylist,
+    variantCount,
+    segmentCount,
+    targetDurationSec,
+    formatOk: true,
+    reason: isMasterPlaylist
+      ? `Verified adaptive master playlist (${variantCount} stream variant${variantCount === 1 ? '' : 's'})`
+      : `Verified live media playlist (${segmentCount} active segment${segmentCount === 1 ? '' : 's'})`,
+  };
 }
 
 function setCors(res) {
@@ -237,12 +347,21 @@ export async function handleCamProxy(req, res) {
       headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
       signal: AbortSignal.timeout(12000),
     });
+    if (upstream.url) {
+      try {
+        const finalUrl = new URL(upstream.url);
+        if (!['http:', 'https:'].includes(finalUrl.protocol) || isPrivateOrInternalHostname(finalUrl.hostname)) {
+          return sendJson(res, 403, { error: 'Redirect target blocked by network policy' }, 0);
+        }
+      } catch {}
+    }
     if (!upstream.ok) {
       res.statusCode = upstream.status;
       res.end(`Upstream returned ${upstream.status}`);
       return;
     }
     const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+    const effectiveUrl = upstream.url ? new URL(upstream.url) : target;
 
     // Handle live MJPEG (multipart/x-mixed-replace) streams without waiting for EOF: extract first full JPEG frame
     if (ct.toLowerCase().includes('multipart') && upstream.body) {
@@ -278,11 +397,11 @@ export async function handleCamProxy(req, res) {
     }
 
     // Rewrite both playlist lines and #EXT-X-MAP / #EXT-X-KEY URI="..." attributes so fMP4/CMAF HLS streams cleanly
-    if (ct.includes('mpegurl') || target.pathname.endsWith('.m3u8')) {
+    if (ct.includes('mpegurl') || effectiveUrl.pathname.toLowerCase().endsWith('.m3u8')) {
       const text = await upstream.text();
       const rewriteUri = (raw) => {
         try {
-          const abs = new URL(raw, target).toString();
+          const abs = new URL(raw, effectiveUrl).toString();
           return `/api/cam?url=${encodeURIComponent(abs)}`;
         } catch {
           return raw;
@@ -304,10 +423,15 @@ export async function handleCamProxy(req, res) {
     }
 
     let outCt = ct;
-    if ((outCt === 'application/octet-stream' || outCt.includes('trolltech.linguist')) && target.pathname.toLowerCase().endsWith('.ts')) {
+    const lowerPath = effectiveUrl.pathname.toLowerCase();
+    if ((outCt === 'application/octet-stream' || outCt.includes('trolltech.linguist')) && lowerPath.endsWith('.ts')) {
       outCt = 'video/mp2t';
-    } else if (outCt === 'application/octet-stream' && /\.(jpe?g|png|webp)(\?|$)/i.test(target.pathname)) {
-      outCt = target.pathname.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    } else if (outCt === 'application/octet-stream' && (lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4'))) {
+      outCt = 'video/mp4';
+    } else if (outCt === 'application/octet-stream' && lowerPath.endsWith('.aac')) {
+      outCt = 'audio/aac';
+    } else if (outCt === 'application/octet-stream' && /\.(jpe?g|png|webp)(\?|$)/i.test(lowerPath)) {
+      outCt = lowerPath.endsWith('.png') ? 'image/png' : 'image/jpeg';
     }
     res.statusCode = 200;
     res.setHeader('Content-Type', outCt);
@@ -1026,26 +1150,20 @@ export async function handleIntelProxy(req, res) {
       if (!qs) return sendJson(res, 200, { places: [] }, 60);
       const runLookup = async (term) => {
         const [nomR, phoR] = await Promise.all([
-          fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=${encodeURIComponent(term)}`, {
-            headers: { 'User-Agent': 'ReticleOpenSituationalPlatform/2.0' },
+          fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&accept-language=en&limit=6&q=${encodeURIComponent(term)}`, {
+            headers: {
+              'User-Agent': 'ReticleOpenSituationalPlatform/2.0',
+              'Accept-Language': 'en,en-US;q=0.9',
+            },
             signal: AbortSignal.timeout(4500),
           }).catch(() => null),
-          fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&limit=6`, {
+          fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&limit=6&lang=en`, {
+            headers: { 'Accept-Language': 'en,en-US;q=0.9' },
             signal: AbortSignal.timeout(4500),
           }).catch(() => null),
         ]);
         const anyOk = Boolean(nomR?.ok || phoR?.ok);
         const places = [];
-        const nom = nomR?.ok ? await nomR.json().catch(() => []) : [];
-        for (const p of Array.isArray(nom) ? nom : []) {
-          places.push({
-            name: p.display_name,
-            lat: Number(p.lat),
-            lon: Number(p.lon),
-            type: p.type || 'osm',
-            countryCode: p.address?.country_code ? String(p.address.country_code).toUpperCase() : undefined,
-          });
-        }
         const pho = phoR?.ok ? await phoR.json().catch(() => ({})) : {};
         for (const f of pho.features || []) {
           const coords = f.geometry?.coordinates;
@@ -1059,6 +1177,20 @@ export async function handleIntelProxy(req, res) {
               lon: Number(coords[0]),
               type: pr.osm_value || pr.type || 'poi',
               countryCode: pr.countrycode ? String(pr.countrycode).toUpperCase() : undefined,
+            });
+          }
+        }
+        const nom = nomR?.ok ? await nomR.json().catch(() => []) : [];
+        for (const p of Array.isArray(nom) ? nom : []) {
+          const nLat = Number(p.lat);
+          const nLon = Number(p.lon);
+          if (!places.some((x) => Math.hypot(x.lat - nLat, x.lon - nLon) < 0.002)) {
+            places.push({
+              name: p.display_name,
+              lat: nLat,
+              lon: nLon,
+              type: p.type || 'osm',
+              countryCode: p.address?.country_code ? String(p.address.country_code).toUpperCase() : undefined,
             });
           }
         }
@@ -1445,11 +1577,13 @@ export async function handleV1Api(req, res) {
     const body = await readJsonBody(req);
     const headerKey = typeof req.headers['x-provider-key'] === 'string' ? req.headers['x-provider-key'].trim() : '';
     const prompt = String(body.prompt || 'Synthesize an evidence-cited intelligence brief distinguishing observed facts from interpretation.').slice(0, 600);
+    const isQaMode = body.mode === 'qa';
     const evidencePayload = body.evidence || body.context || [];
     const evidenceText = JSON.stringify(evidencePayload).slice(0, 7500);
-    const sysPrompt =
-      `You are a factual global analyst inside RETICLE (Today UTC: ${new Date().toISOString().slice(0, 10)}). ONLY state claims directly supported by the provided Evidence JSON. Cite exact [E-#] tags inline, keep Direct observation, Official update, Reported by media, Model estimate, and Historical data strictly separate, never imply correlation equals causation, and explicitly note coverage gaps or Unavailable items. Start immediately with "### Observed Signals". Do NOT output reasoning steps, chain-of-thought, or scratchpad text. Keep under 210 words in 3 concise sections: Observed Signals, Cross-Domain Context, Limitations.`;
-    const userMsg = `Task: ${prompt}\n\nEvidence Records:\n${evidenceText}`;
+    const sysPrompt = isQaMode
+      ? `You are an authoritative spatial, infrastructure, maritime, and geographic assistant inside LATTICE (Today UTC: ${new Date().toISOString().slice(0, 10)}). Answer the user's question directly and clearly using verified real-world facts and cite any relevant [E-#] active platform telemetry when useful. Never refuse simply because a topic isn't inside Evidence JSON. Start immediately with "### Answer" and keep under 180 words with concise operational takeaways.`
+      : `You are a factual global analyst inside RETICLE (Today UTC: ${new Date().toISOString().slice(0, 10)}). ONLY state claims directly supported by the provided Evidence JSON. Cite exact [E-#] tags inline, keep Direct observation, Official update, Reported by media, Model estimate, and Historical data strictly separate, never imply correlation equals causation, and explicitly note coverage gaps or Unavailable items. Start immediately with "### Observed Signals". Do NOT output reasoning steps, chain-of-thought, or scratchpad text. Keep under 210 words in 3 concise sections: Observed Signals, Cross-Domain Context, Limitations.`;
+    const userMsg = isQaMode ? `Question: ${prompt}\n\nActive Platform Context:\n${evidenceText}` : `Task: ${prompt}\n\nEvidence Records:\n${evidenceText}`;
 
     const attempts = [];
     const routes = [];
@@ -1612,6 +1746,66 @@ export async function handleV1Api(req, res) {
       }
     }
 
+    // Resilient Wikipedia + DuckDuckGo knowledge synthesis fallback if anonymous LLM quotas are throttled
+    try {
+      const cleanQuery = prompt
+        .replace(/^Answer the user's[^:]*:\s*/i, '')
+        .replace(/^Explain situational context and limitations for\s*/i, '')
+        .replace(/\?+$/, '')
+        .trim();
+      const wikiSearchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=2&utf8=1&format=json&srsearch=${encodeURIComponent(cleanQuery)}`;
+      const wsResp = await fetch(wikiSearchUrl, {
+        headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
+        signal: AbortSignal.timeout(4500),
+      }).catch(() => null);
+      const wsJson = wsResp?.ok ? await wsResp.json().catch(() => null) : null;
+      const topTitle = wsJson?.query?.search?.[0]?.title;
+      let wikiExtract = '';
+      let wikiDesc = '';
+      if (topTitle) {
+        const sumResp = await fetch(
+          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle.replace(/\s+/g, '_'))}`,
+          {
+            headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
+            signal: AbortSignal.timeout(4500),
+          },
+        ).catch(() => null);
+        if (sumResp?.ok) {
+          const sumJson = await sumResp.json().catch(() => null);
+          wikiExtract = String(sumJson?.extract || '').trim();
+          wikiDesc = String(sumJson?.description || '').trim();
+        }
+      }
+      if (wikiExtract) {
+        const evidenceArr = Array.isArray(evidencePayload) ? evidencePayload : [];
+        const eLines = evidenceArr.slice(0, 3).map((ev, i) => {
+          const tag = ev?.id || `E-${i + 1}`;
+          const vals = Object.entries(ev || {})
+            .filter(([k]) => k !== 'id')
+            .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v).slice(0, 90)}`)
+            .join(' · ');
+          return `- [${tag}] ${vals}`;
+        });
+        const synthText = [
+          `### Observed Signals (${topTitle}${wikiDesc ? ` — ${wikiDesc}` : ''})`,
+          wikiExtract.slice(0, 420),
+          '',
+          '### Cross-Domain Platform Context',
+          ...(eLines.length ? eLines : ['- Active LATTICE spatial layers synced for reference comparison.']),
+          '',
+          '### Limitations',
+          'Keyless LLM inference quotas are temporarily rate-limited; grounded on live Wikimedia encyclopedic extract and active platform telemetry.',
+        ].join('\n');
+        attempts.push({ provider: 'wikimedia-grounded-fallback', status: 'ok' });
+        return sendJson(res, 200, envelope('reticle_brief', 'derived_calc', 'near_realtime', {
+          providerUsed: 'wikimedia-grounded-fallback',
+          keyless: true,
+          attempts,
+          text: synthText,
+        }), 0);
+      }
+    } catch {}
+
     return sendJson(res, 200, envelope('reticle_brief', 'derived_calc', 'near_realtime', {
       providerUsed: 'deterministic_offline',
       keyless: false,
@@ -1619,6 +1813,87 @@ export async function handleV1Api(req, res) {
       text: null,
       reason: 'Remote AI routes unavailable or rate-limited; falling back to local WebGPU / deterministic evidence assembler.',
     }, { degraded: true }), 0);
+  }
+
+  if (route === 'video-health') {
+    const rawUrl = q.url || q.u || '';
+    if (!rawUrl) {
+      return sendJson(res, 400, { error: 'Missing ?url= for HLS manifest probe' }, 0);
+    }
+    let target;
+    try {
+      target = new URL(rawUrl);
+    } catch {
+      return sendJson(res, 400, { error: 'Malformed HLS stream URL' }, 0);
+    }
+    if (!['http:', 'https:'].includes(target.protocol) || !isCameraTargetAllowed(target)) {
+      return sendJson(
+        res,
+        403,
+        envelope('hls_manifest_probe', 'observation', 'live', {
+          playbackHealth: 'ACCESS RESTRICTED',
+          httpStatus: 403,
+          latencyMs: 0,
+          checkedAt: new Date().toISOString(),
+          finalUrl: target.toString(),
+          isMasterPlaylist: false,
+          variantCount: 0,
+          segmentCount: 0,
+          targetDurationSec: null,
+          formatOk: false,
+          reason: `Host excluded from audited live-video allowlist: ${target.hostname}`,
+        }),
+        0,
+      );
+    }
+
+    const t0 = Date.now();
+    try {
+      const upstream = await fetch(target.toString(), {
+        headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
+        signal: AbortSignal.timeout(5500),
+      });
+      const bodyText = (await upstream.text()).slice(0, 65536);
+      const checkedAt = new Date().toISOString();
+      const classification = classifyHlsManifestResponse({
+        status: upstream.status,
+        bodyText,
+        latencyMs: Date.now() - t0,
+        checkedAt,
+        finalUrl: upstream.url || target.toString(),
+      });
+      return sendJson(
+        res,
+        200,
+        envelope('hls_manifest_probe', 'observation', 'live', {
+          ...classification,
+          proxyPlaylistUrl: `/api/cam?url=${encodeURIComponent(target.toString())}`,
+        }),
+        5,
+      );
+    } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || /timeout|aborted/i.test(String(err?.message || ''));
+      return sendJson(
+        res,
+        200,
+        envelope('hls_manifest_probe', 'observation', 'live', {
+          playbackHealth: isTimeout ? 'OFFLINE' : 'PROVIDER ERROR',
+          httpStatus: 0,
+          latencyMs: Date.now() - t0,
+          checkedAt: new Date().toISOString(),
+          finalUrl: target.toString(),
+          isMasterPlaylist: false,
+          variantCount: 0,
+          segmentCount: 0,
+          targetDurationSec: null,
+          formatOk: false,
+          reason: isTimeout
+            ? 'Upstream HLS manifest request timed out after 5.5s'
+            : `Upstream network error: ${String(err?.message || 'unreachable')}`,
+        }),
+        0,
+      );
+    }
   }
 
   // Forward domain GET endpoints (/api/v1/portwatch -> type=portwatch, etc.) inside envelope

@@ -33,7 +33,7 @@ import { MonitorWorkspace } from './components/MonitorView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { liveSourceToCameraRecord } from './core/liveVideo';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
-import { loadLiveVideoRegistry } from './services/videoRegistryService';
+import { loadLiveVideoRegistry, verifyLiveStreamManifest } from './services/videoRegistryService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
 import type { LatticePerspectiveId } from './core/entities';
 import {
@@ -296,6 +296,24 @@ export async function bootLattice(): Promise<void> {
         aiBriefState = { loading: false, providerUsed: 'offline', text: 'Failed to reach external AI router.' };
       }
       renderCurrentInspector('evidence');
+    });
+
+    body.querySelector('#btnVerifyHlsHealth')?.addEventListener('click', async () => {
+      if (selectedEntity?.kind !== 'camera' || selectedEntity.camera.format !== 'hls') return;
+      const targetEntity = selectedEntity;
+      const cam = selectedEntity.camera;
+      liveTelemetry = {
+        ...(liveTelemetry || {}),
+        hlsProbe: { streamId: cam.id, loading: true },
+      };
+      renderCurrentInspector('overview');
+      const res = await verifyLiveStreamManifest({ streamUrl: cam.streamUrl });
+      if (selectedEntity !== targetEntity) return;
+      liveTelemetry = {
+        ...(liveTelemetry || {}),
+        hlsProbe: { streamId: cam.id, loading: false, result: res },
+      };
+      renderCurrentInspector('overview');
     });
 
     body.querySelector('#btnRefreshCamera')?.addEventListener('click', () => {

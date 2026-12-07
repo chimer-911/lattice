@@ -915,6 +915,27 @@
   text-align: center;
 }
 
+.cmd-remote-status {
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--neon-cyan);
+  letter-spacing: 0.02em;
+}
+
+.cmd-ai-row {
+  border-color: color-mix(in srgb, var(--neon-cyan) 24%, transparent);
+  background: color-mix(in srgb, var(--neon-cyan) 6%, transparent);
+}
+
+.cmd-ai-card {
+  margin: 4px 2px 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-rail);
+  border: 1px solid color-mix(in srgb, var(--neon-cyan) 38%, var(--border-subtle));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--neon-cyan) 10%, transparent);
+}
+
 .cmd-footer {
   display: flex;
   align-items: center;
