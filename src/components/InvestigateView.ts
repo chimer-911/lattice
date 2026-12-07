@@ -65,12 +65,14 @@ export class InvestigateWorkspace {
     aiModelsOnline: 'Gemma-4 31B Vision · GPT-6 Luna · GPT-OSS 120B (Keyless Router)',
   };
   private loadedOnce = false;
+  private inflightLoad: Promise<void> | null = null;
 
   async loadLiveFeeds(force = false, onUpdate?: () => void): Promise<void> {
+    if (this.inflightLoad && !force) return this.inflightLoad;
     if (this.loadedOnce && !force) return;
     this.loadedOnce = true;
     this.state.loadingFeeds = true;
-    await Promise.allSettled([
+    this.inflightLoad = Promise.allSettled([
       fetchMetars()
         .then((metarRes) => {
           this.state.metars = metarRes.value?.metars || [];
@@ -95,9 +97,12 @@ export class InvestigateWorkspace {
           onUpdate?.();
         })
         .catch(() => {}),
-    ]);
-    this.state.loadingFeeds = false;
-    onUpdate?.();
+    ]).then(() => {
+      this.state.loadingFeeds = false;
+      this.inflightLoad = null;
+      onUpdate?.();
+    });
+    return this.inflightLoad;
   }
 
   private renderElevSvg(elevs: number[]): string {
@@ -420,10 +425,14 @@ export class InvestigateWorkspace {
       this.state.aiBusy = true;
       rerender();
       try {
+        if (this.inflightLoad) {
+          await this.inflightLoad;
+        }
+        const cur = this.state;
         const evidence = [
-          { id: 'E-1', source: 'NOAA SWPC', kp: s.kp ?? 'Unavailable', solarWindKmS: s.solarWind ?? 'Unavailable' },
-          { id: 'E-2', source: 'Market Benchmarks', quotes: s.quotes.slice(0, 4), eurUsd: s.eurUsd ?? 'Unavailable' },
-          { id: 'E-3', source: 'NOAA METAR', metars: s.metars.slice(0, 5).map((m) => ({ icao: m.icaoId, temp: m.temp, wind: m.wspd })) },
+          { id: 'E-1', source: 'NOAA SWPC', kp: cur.kp ?? 'Unavailable', solarWindKmS: cur.solarWind ?? 'Unavailable' },
+          { id: 'E-2', source: 'Market Benchmarks', quotes: cur.quotes.slice(0, 4), eurUsd: cur.eurUsd ?? 'Unavailable' },
+          { id: 'E-3', source: 'NOAA METAR', metars: cur.metars.slice(0, 5).map((m) => ({ icao: m.icaoId, temp: m.temp, wind: m.wspd })) },
         ];
         const res = await queryLatticeAiBrief({ mode: 'brief', prompt, evidence });
         this.state.aiProvider = res.providerUsed;
