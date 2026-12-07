@@ -77,6 +77,29 @@ export interface GeoVideoHierarchyNode {
 
 export const NO_LIVE_VIDEO_MESSAGE = 'No verified live video source currently available.';
 
+export function liveSourceToCameraRecord(s: LiveVideoSource): VerifiedCameraRecord {
+  return {
+    id: s.sourceId,
+    label: s.locationName,
+    region: s.administrativeRegion,
+    countryIso2: s.countryCode,
+    countryName: s.countryName,
+    lat: s.latitude,
+    lon: s.longitude,
+    category: (s.category as VerifiedCameraRecord['category']) || 'Road/Traffic',
+    purposeNote: s.purposeNote,
+    operator: s.providerName,
+    officialSourceUrl: s.providerWebsite,
+    licenseTerms: s.permittedDisplayUsage,
+    accessMethod: s.playbackEndpoint.startsWith('/api/cam') ? 'proxied_media' : 'direct_https',
+    format: 'hls',
+    streamUrl: s.playbackEndpoint,
+    corsPlayable: !s.playbackEndpoint.startsWith('/api/cam'),
+    status: s.availability,
+    lastCheckedAt: s.lastVerifiedAt,
+  };
+}
+
 function mapRegionToContinent(region: string, subregion: string): string {
   const r = `${region} ${subregion}`.toLowerCase();
   if (r.includes('north america') || r.includes('central america') || r.includes('caribbean')) return 'North America';

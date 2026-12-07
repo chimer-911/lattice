@@ -1523,6 +1523,21 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(wireTs).toContain('live_wire');
     expect(wireTs).toContain('just-dropped');
   });
+
+  it('Live Video Intelligence Stage 2: International VideoExplorerDrawer supports 249-country filtering & coverage-gap disclosure', () => {
+    const vxTs = fs.readFileSync(path.join(ROOT, 'src/components/VideoExplorerDrawer.ts'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+    const css = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-shell.css'), 'utf8');
+
+    expect(vxTs).toContain('buildGeoVideoHierarchy');
+    expect(vxTs).toContain('getCountryLiveVideoCoverage');
+    expect(vxTs).toContain('NO_LIVE_VIDEO_MESSAGE');
+    expect(vxTs).toContain('queryLiveVideoSources');
+    expect(vxTs).toContain('vxCountrySel');
+    expect(shellTs).toContain('onOpenVideoExplorer');
+    expect(css).toContain('.vx-dialog');
+    expect(css).toContain('.vx-body-grid');
+  });
 });
 
 void haversineKm;

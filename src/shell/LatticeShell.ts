@@ -78,6 +78,7 @@ export interface LatticeShellCallbacks {
   onProbeModeChange?: (enabled: boolean) => void;
   onRadarPlayToggle?: (playing: boolean) => void;
   onOpenHomeLanding?: () => void;
+  onOpenVideoExplorer?: () => void;
 }
 
 const DEFAULT_LAYER_LABELS: Record<string, string> = {
@@ -306,6 +307,7 @@ export class LatticeShell {
             <button type="button" class="util-btn desktop-only ${!this.state.inspectorCollapsed ? 'active' : ''}" id="btnToggleInspector" aria-pressed="${!this.state.inspectorCollapsed}">
               Inspector
             </button>
+            <button type="button" class="util-btn desktop-only" id="btnTopVideoExplorer" title="Open International Live Video Explorer">Video</button>
             <button type="button" class="util-btn desktop-only" id="btnLatticeSources">Sources</button>
             <button type="button" class="util-btn" id="btnLatticeTheme" aria-label="Switch color theme">
               ${this.state.theme === 'dark' ? 'Light' : 'Dark'}
@@ -368,9 +370,10 @@ export class LatticeShell {
                           .join('')}
                       </select>
                       <select id="camStFilterSel" class="sources-sel" style="height:26px;font-size:11.5px;" aria-label="Camera status filter">
-                        <option value="verified_working" ${this.state.cameraStatusFilter === 'verified_working' ? 'selected' : ''}>Verified reachable only</option>
+                        <option value="verified_working" ${this.state.cameraStatusFilter === 'verified_working' ? 'selected' : ''}>Verified playable HLS only</option>
                         <option value="ALL" ${this.state.cameraStatusFilter === 'ALL' ? 'selected' : ''}>Include unavailable endpoints</option>
                       </select>
+                      <button type="button" class="util-btn active" id="btnOpenVideoExplorer" style="width:100%;font-size:11.5px;">Browse Geo Video Explorer</button>
                     </div>`
                   : ''
               }
@@ -416,7 +419,9 @@ export class LatticeShell {
                   ${
                     this.state.perspective === 'climate_hazards'
                       ? `<button type="button" class="util-btn ${this.state.radarPlaying ? 'active' : ''}" id="btnRadarAnim">${this.state.radarPlaying ? 'Pause radar' : 'Play radar'}</button>`
-                      : ''
+                      : this.state.perspective === 'public_cameras'
+                        ? `<button type="button" class="util-btn active" id="btnHudVideoExplorer">Browse Countries &amp; List</button>`
+                        : ''
                   }
                 </div>
                 <div class="map-hud-group">
@@ -789,6 +794,12 @@ export class LatticeShell {
     this.root.querySelector('#btnLatticeBrand')?.addEventListener('click', (e) => {
       e.preventDefault();
       this.callbacks.onOpenHomeLanding?.();
+    });
+
+    ['#btnTopVideoExplorer', '#btnOpenVideoExplorer', '#btnHudVideoExplorer'].forEach((sel) => {
+      this.root.querySelector(sel)?.addEventListener('click', () => {
+        this.callbacks.onOpenVideoExplorer?.();
+      });
     });
 
     const shellRootEl = this.root.querySelector<HTMLElement>('#latticeShellRoot');

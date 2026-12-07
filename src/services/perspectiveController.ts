@@ -12,7 +12,7 @@ import {
 import type { GlobeWorkspace } from '../map/GlobeWorkspace';
 import { assessGeomagneticScale } from './spaceService';
 import { loadLiveVideoRegistry } from './videoRegistryService';
-import type { LiveVideoSource } from '../core/liveVideo';
+import { liveSourceToCameraRecord, type LiveVideoSource } from '../core/liveVideo';
 import type { CanonicalEvent, CountryMeta, VerifiedCameraRecord } from '../types/domain';
 
 export interface PerspectiveFeedCache {
@@ -285,27 +285,7 @@ export async function activatePerspectiveFeeds(
     try {
       const hlsSources = await loadLiveVideoRegistry(metaByIso2);
       cache.liveVideoSources = hlsSources;
-      // Only map strictly qualified HLS LiveVideoSource records to globe markers (zero JPG/MJPEG snapshots)
-      cache.cameras = hlsSources.map((s) => ({
-        id: s.sourceId,
-        label: s.locationName,
-        region: s.administrativeRegion,
-        countryIso2: s.countryCode,
-        countryName: s.countryName,
-        lat: s.latitude,
-        lon: s.longitude,
-        category: (s.category as VerifiedCameraRecord['category']) || 'Road/Traffic',
-        purposeNote: s.purposeNote,
-        operator: s.providerName,
-        officialSourceUrl: s.providerWebsite,
-        licenseTerms: s.permittedDisplayUsage,
-        accessMethod: s.playbackEndpoint.startsWith('/api/cam') ? 'proxied_media' : 'direct_https',
-        format: 'hls',
-        streamUrl: s.playbackEndpoint,
-        corsPlayable: !s.playbackEndpoint.startsWith('/api/cam'),
-        status: s.availability,
-        lastCheckedAt: s.lastVerifiedAt,
-      }));
+      cache.cameras = hlsSources.map((s) => liveSourceToCameraRecord(s));
       globe?.updateState({ data: { cameras: cache.cameras } });
       onCamerasLoaded(cache.cameras);
     } catch {}

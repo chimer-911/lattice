@@ -24,12 +24,14 @@ import {
   type SelectedLatticeEntity,
 } from './components/EntityInspector';
 import { SourcesModal } from './components/SourcesModal';
+import { VideoExplorerDrawer } from './components/VideoExplorerDrawer';
 import { LandingHero } from './components/LandingHero';
 import { NewsDropFeed } from './components/NewsDropFeed';
 import { InvestigateWorkspace } from './components/InvestigateView';
 import { CompareWorkspace } from './components/CompareView';
 import { MonitorWorkspace } from './components/MonitorView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
+import { liveSourceToCameraRecord } from './core/liveVideo';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
 import { loadLiveVideoRegistry } from './services/videoRegistryService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
@@ -107,6 +109,7 @@ export async function bootLattice(): Promise<void> {
   let aiBriefState: EntityContextData['aiBrief'] | undefined;
 
   const sourcesModal = new SourcesModal();
+  const videoExplorer = new VideoExplorerDrawer();
   const landingHero = new LandingHero(root);
   const newsWire = new NewsDropFeed();
   const investigateWs = new InvestigateWorkspace();
@@ -679,6 +682,21 @@ export async function bootLattice(): Promise<void> {
         }
       },
       onOpenHomeLanding: openHeroOverlay,
+      onOpenVideoExplorer: async () => {
+        if (!feedCache.liveVideoSources.length) {
+          feedCache.liveVideoSources = await loadLiveVideoRegistry(metaRecord);
+        }
+        const iso = selectedEntity?.kind === 'country' ? selectedEntity.meta?.iso2 || 'ALL' : 'ALL';
+        videoExplorer.setCallbacks({
+          onInspectSource: (src) => selectEntity({ kind: 'camera', camera: liveSourceToCameraRecord(src) }),
+          onLocateOnGlobe: (src) => {
+            shell.setState({ environment: 'explore', perspective: 'public_cameras', mobilePane: 'map' });
+            triggerPerspective('public_cameras');
+            selectEntity({ kind: 'camera', camera: liveSourceToCameraRecord(src) });
+          },
+        });
+        videoExplorer.open(feedCache.liveVideoSources, metaRecord, iso);
+      },
     },
   );
 
