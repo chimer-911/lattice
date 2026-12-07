@@ -468,16 +468,70 @@ export async function handleIntelProxy(req, res) {
     }
 
     if (type === 'news') {
-      const query = encodeURIComponent(q.q || 'geopolitics conflict');
-      const r = await fetch(`https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`, { signal: AbortSignal.timeout(8000) });
-      const xml = await r.text();
-      const items = [];
-      for (const blk of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 18)) {
-        const tag = (k) => (blk.match(new RegExp(`<${k}[^>]*>([\\s\\S]*?)<\\/${k}>`))?.[1] || '')
-          .replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim();
-        items.push({ title: tag('title'), link: tag('link'), pubDate: tag('pubDate'), source: tag('source') });
+      const rawQ = String(q.q || '').trim();
+      const isGlobalWire = q.mode === 'live_wire' || !rawQ || /^(world|global|breaking|latest)/i.test(rawQ);
+      const parseRssItems = (xml, defaultSource) => {
+        const out = [];
+        for (const blk of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 20)) {
+          const tag = (k) =>
+            (blk.match(new RegExp(`<${k}[^>]*>([\\s\\S]*?)<\\/${k}>`))?.[1] || '')
+              .replace(/<!\[CDATA\[|\]\]>/g, '')
+              .replace(/&amp;/g, '&')
+              .replace(/&quot;/g, '"')
+              .replace(/&#39;/g, "'")
+              .replace(/&lt;/g, '<')
+              .replace(/&gt;/g, '>')
+              .trim();
+          const title = tag('title');
+          const link = tag('link');
+          const pubDate = tag('pubDate');
+          const source = tag('source') || defaultSource;
+          const ts = Date.parse(pubDate);
+          if (title && link) {
+            out.push({ title, link, pubDate, source, ts: Number.isFinite(ts) ? ts : 0 });
+          }
+        }
+        return out;
+      };
+
+      if (isGlobalWire) {
+        const feeds = [
+          {
+            url: 'https://news.google.com/rss/topics/CAAqJggKIiBDQkFTRWdvSUwyMHZNRGx1YlY4U0FtVnVHZ0pWVXlnQVAB?hl=en-US&gl=US&ceid=US:en',
+            src: 'Google News World',
+          },
+          { url: 'https://feeds.bbci.co.uk/news/world/rss.xml', src: 'BBC World' },
+          { url: 'https://www.aljazeera.com/xml/rss/all.xml', src: 'Al Jazeera' },
+        ];
+        const results = await Promise.allSettled(
+          feeds.map(async (f) => {
+            const r = await fetch(f.url, { signal: AbortSignal.timeout(5500) });
+            if (!r.ok) return [];
+            return parseRssItems(await r.text(), f.src);
+          }),
+        );
+        const merged = [];
+        const seenTitles = new Set();
+        for (const resItem of results) {
+          if (resItem.status !== 'fulfilled') continue;
+          for (const it of resItem.value) {
+            const key = it.title.toLowerCase().slice(0, 48);
+            if (seenTitles.has(key)) continue;
+            seenTitles.add(key);
+            merged.push(it);
+          }
+        }
+        merged.sort((a, b) => b.ts - a.ts);
+        return sendJson(res, 200, { query: 'live_wire', items: merged.slice(0, 28) }, 45);
       }
-      return sendJson(res, 200, { query: q.q, items }, 180);
+
+      const freshQ = encodeURIComponent(`${rawQ} when:7d`);
+      const r = await fetch(`https://news.google.com/rss/search?q=${freshQ}&hl=en-US&gl=US&ceid=US:en`, {
+        signal: AbortSignal.timeout(7000),
+      });
+      const xml = r.ok ? await r.text() : '';
+      const items = parseRssItems(xml, 'Google News').sort((a, b) => b.ts - a.ts).slice(0, 18);
+      return sendJson(res, 200, { query: rawQ, items }, 120);
     }
 
     if (type === 'gdelt') {

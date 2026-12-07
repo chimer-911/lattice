@@ -1,4 +1,5 @@
 import type { LatticeEnvironmentId, LatticePerspectiveId } from '../core/entities';
+import { renderLatticeEmblemSvg } from '../core/brand';
 import { escapeHtml } from '../core/format';
 import { formatLocalAndUtc } from '../core/model';
 import type { BasemapId } from '../map/GlobeWorkspace';
@@ -269,12 +270,7 @@ export class LatticeShell {
         <header class="lattice-topbar" role="banner">
           <div class="tb-left">
             <a href="#/" class="brand-mark" id="btnLatticeBrand" aria-label="LATTICE Spatial Workspace">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="1.5" y="1.5" width="13" height="13" stroke="currentColor" stroke-width="1.2" opacity="0.78" />
-                <line x1="1.5" y1="8" x2="14.5" y2="8" stroke="currentColor" stroke-width="1" opacity="0.55" />
-                <line x1="8" y1="1.5" x2="8" y2="14.5" stroke="currentColor" stroke-width="1" opacity="0.55" />
-                <circle cx="8" cy="8" r="2" fill="var(--accent-primary)" />
-              </svg>
+              ${renderLatticeEmblemSvg(22, 'nav', true)}
               <span>LATTICE</span>
             </a>
 
@@ -793,6 +789,18 @@ export class LatticeShell {
     this.root.querySelector('#btnLatticeBrand')?.addEventListener('click', (e) => {
       e.preventDefault();
       this.callbacks.onOpenHomeLanding?.();
+    });
+
+    const shellRootEl = this.root.querySelector<HTMLElement>('#latticeShellRoot');
+    const envOverlayEl = this.root.querySelector<HTMLElement>('#latticeEnvOverlay');
+    shellRootEl?.addEventListener('mousemove', (e) => {
+      const rx = ((e.clientX / Math.max(1, window.innerWidth)) - 0.5) * 18;
+      const ry = ((e.clientY / Math.max(1, window.innerHeight)) - 0.5) * 14;
+      shellRootEl.style.setProperty('--shell-px', `${(-rx).toFixed(1)}px`);
+      shellRootEl.style.setProperty('--shell-py', `${(-ry).toFixed(1)}px`);
+    });
+    envOverlayEl?.addEventListener('scroll', () => {
+      shellRootEl?.style.setProperty('--env-sy', `${Math.round(-envOverlayEl.scrollTop * 0.16)}px`);
     });
   }
 

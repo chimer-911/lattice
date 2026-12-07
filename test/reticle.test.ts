@@ -1515,8 +1515,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(globeTs).toContain('World_Transportation');
 
     const heroTs = fs.readFileSync(path.join(ROOT, 'src/components/LandingHero.ts'), 'utf8');
+    const brandTs = fs.readFileSync(path.join(ROOT, 'src/core/brand.ts'), 'utf8');
     const wireTs = fs.readFileSync(path.join(ROOT, 'src/components/NewsDropFeed.ts'), 'utf8');
     expect(heroTs).toContain('heroParallaxBg');
+    expect(heroTs).toContain('latticeBootLoader');
+    expect(brandTs).toContain('renderLatticeEmblemSvg');
+    expect(wireTs).toContain('live_wire');
     expect(wireTs).toContain('just-dropped');
   });
 });
