@@ -1,5 +1,6 @@
 import { escapeHtml } from '../core/format';
 import { parseCoordinatePair } from '../core/locations';
+import { queryLatticeAiBrief } from '../services/aiClientService';
 import {
   buildRankedSearchResults,
   clusterPlaceCandidates,
@@ -319,29 +320,18 @@ export class CommandPalette {
     ];
 
     try {
-      const resp = await fetch('/api/v1/brief', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'qa',
-          prompt: query,
-          evidence,
-        }),
+      const res = await queryLatticeAiBrief({
+        mode: 'qa',
+        prompt: query,
+        evidence,
         signal: controller.signal,
       });
-      const json = (await resp.json()) as {
-        providerUsed?: string;
-        text?: string;
-        reason?: string;
-        data?: { providerUsed?: string; text?: string; reason?: string };
-      };
       if (controller.signal.aborted) return;
-      const p = json.data || json;
       this.aiState = {
         loading: false,
         query,
-        providerUsed: p.providerUsed || 'keyless-router',
-        text: p.text || p.reason || 'Remote AI engines did not return a synthesis for this query.',
+        providerUsed: res.providerUsed,
+        text: res.text,
         topPlace,
       };
       this.renderList();

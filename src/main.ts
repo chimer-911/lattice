@@ -36,6 +36,7 @@ import { MonitorWorkspace } from './components/MonitorView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { liveSourceToCameraRecord } from './core/liveVideo';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
+import { queryLatticeAiBrief } from './services/aiClientService';
 import { analyzeAuthorizedLiveFeed, isFeedProcessingAuthorized } from './services/videoIntelligenceService';
 import { loadLiveVideoRegistry, verifyLiveStreamManifest } from './services/videoRegistryService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
@@ -419,23 +420,16 @@ export async function bootLattice(): Promise<void> {
           { id: 'E-1', entity: pos.label, coords: `${pos.lat.toFixed(3)}, ${pos.lon.toFixed(3)}`, weather: liveTelemetry?.weatherText || 'Unavailable' },
           { id: 'E-2', newsCount: liveTelemetry?.newsItems?.length || 0, aqi: liveTelemetry?.aqiText || 'Unavailable' },
         ];
-        const r = await fetch('/api/v1/brief', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt: `Explain situational context and limitations for ${pos.label}.`, evidence }),
+        const aiRes = await queryLatticeAiBrief({
+          mode: 'qa',
+          prompt: `Provide situational context and environmental background for ${pos.label}.`,
+          evidence,
         });
-        const j = (await r.json()) as {
-          providerUsed?: string;
-          text?: string;
-          reason?: string;
-          data?: { providerUsed?: string; text?: string; reason?: string };
-        };
         if (selectedEntity !== targetEntity) return;
-        const p = j.data || j;
         aiBriefState = {
           loading: false,
-          providerUsed: p.providerUsed || 'keyless-router',
-          text: p.text || p.reason || 'Remote models busy.',
+          providerUsed: aiRes.providerUsed,
+          text: aiRes.text,
         };
       } catch {
         aiBriefState = { loading: false, providerUsed: 'offline', text: 'Failed to reach external AI router.' };

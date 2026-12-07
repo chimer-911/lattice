@@ -1,4 +1,5 @@
 import type { VerifiedCameraRecord } from '../types/domain';
+import { loadAiConfig } from './aiClientService';
 
 export interface FramePixelMetrics {
   meanLuma: number;
@@ -159,9 +160,12 @@ export async function analyzeAuthorizedLiveFeed(params: {
   const contextSummary = `${params.camera.label} (${params.camera.countryName}), Category=${params.camera.category}, Provider=${params.camera.operator}, Weather=${weatherCorrelation}`;
 
   try {
+    const aiCfg = loadAiConfig();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (aiCfg.apiKey) headers['X-Provider-Key'] = aiCfg.apiKey;
     const resp = await fetch('/api/v1/vision', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         authorizedProcessing: true,
         imageDataUrl: params.frameDataUrl,

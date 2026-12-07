@@ -678,6 +678,39 @@ async function main() {
   const liveSg = await fetchLiveSingaporeCams();
   candidates.push(...liveSg);
 
+  const baikalChannels = [
+    [1, 'Baikal Museum — Shoreline Panorama'],
+    [2, 'Baikal Museum — Deep-Water Surface Buoy'],
+    [3, 'Baikal Museum — Angara River Outflow'],
+    [4, 'Baikal Museum — Listvyanka Pier Monitor'],
+    [5, 'Baikal Museum — Research Vessel Approach'],
+    [6, 'Baikal Museum — Littoral Reef Sanctuary'],
+    [7, 'Baikal Museum — Ice/Wave Observation Station'],
+    [8, 'Baikal Museum — Lake Baikal Open Station'],
+    [12, 'Baikal Museum — Thermal Spring & Cove'],
+    [13, 'Baikal Museum — Ushkany Nerpa Observation'],
+  ];
+  for (const [num, title] of baikalChannels) {
+    candidates.push({
+      id: `ru-baikal-st${num}`,
+      label: title,
+      region: 'Irkutsk Oblast',
+      countryIso2: 'RU',
+      countryName: 'Russia',
+      lat: 51.869 + num * 0.0005,
+      lon: 104.832 + num * 0.0005,
+      category: 'Weather/Mountain',
+      purposeNote: `${title} (Irkutsk, Russia), published by Baikal Museum — Russian Academy of Sciences (Siberian Branch).`,
+      operator: 'Baikal Museum — Russian Academy of Sciences (Siberian Branch)',
+      officialSourceUrl: 'https://bm.isc.irk.ru/',
+      licenseTerms: 'Public Scientific Lake Baikal Observatory Stream',
+      accessMethod: 'proxied_media',
+      format: 'hls',
+      streamUrl: `https://bm.isc.irk.ru:8433/hls/st${num}.m3u8`,
+      host: 'bm.isc.irk.ru',
+    });
+  }
+
   // Deduplicate by id/url and enforce country caps so no single country drowns out international diversity
   const byCountry = new Map();
   const seenUrls = new Set();

@@ -1583,7 +1583,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const cmdTs = fs.readFileSync(path.join(ROOT, 'src/components/CommandPalette.ts'), 'utf8');
     expect(cmdTs).toContain('/api/v1/nominatim?q=');
     expect(cmdTs).toContain('clusterPlaceCandidates');
-    expect(cmdTs).toContain('/api/v1/brief');
+    expect(cmdTs).toContain('queryLatticeAiBrief');
     expect(cmdTs).toContain('data-cmd-ai');
     expect(cmdTs).toContain('latticeCmdAiCard');
   });
@@ -1669,6 +1669,13 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(inspTs).toContain('btnAnalyzeLiveFrame');
     expect(inspTs).toContain('hlsIntelResultSlot');
     expect(inspTs).toContain('hlsQaInput');
+
+    const aiClientTs = fs.readFileSync(path.join(ROOT, 'src/services/aiClientService.ts'), 'utf8');
+    const handlersJs = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    expect(aiClientTs).toContain('queryLatticeAiBrief');
+    expect(aiClientTs).toContain('ollama');
+    expect(handlersJs).toContain('lattice-evidence-synthesizer');
+    expect(handlersJs).not.toContain('Remote AI routes unavailable or rate-limited; falling back');
   });
 });
 

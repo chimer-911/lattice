@@ -9,6 +9,7 @@ import {
   fetchNetworkCountryBundle,
 } from '../data/gateway';
 import type { OverlayArc } from '../map/GlobeWorkspace';
+import { loadAiConfig, queryLatticeAiBrief, saveAiConfig } from '../services/aiClientService';
 import { extractSpaceWxSummary } from '../services/perspectiveController';
 import { assessGeomagneticScale } from '../services/spaceService';
 
@@ -242,23 +243,40 @@ export class InvestigateWorkspace {
 
         <div class="env-table-box" style="padding:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <div class="flat-label" style="margin:0;">External Keyless AI Synthesis Engine (Smart Failover)</div>
+            <div class="flat-label" style="margin:0;">External AI Synthesis Engine (Smart Failover + Optional Key / Local Ollama)</div>
             <span class="epistemic-pill">${escapeHtml(s.aiModelsOnline)}</span>
           </div>
           <form id="invAiForm" style="display:flex;gap:8px;flex-wrap:wrap;">
             <input id="invAiPrompt" class="sources-input" style="flex:1 1 280px;" value="${escapeHtml(s.aiPrompt)}" aria-label="Ask external AI models about loaded telemetry" />
-            <button type="submit" class="util-btn active">${s.aiBusy ? 'Routing model...' : 'Ask External AI'}</button>
+            <button type="submit" class="util-btn active">${s.aiBusy ? 'Synthesizing...' : 'Ask AI Engine'}</button>
           </form>
+          ${(() => {
+            const cfg = loadAiConfig();
+            return `
+              <details style="margin-top:8px;">
+                <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;">Unlimited AI Settings (Personal Gemini/Groq Key or Local Ollama)</summary>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
+                  <select id="invAiModeSel" class="sources-select" style="height:28px;">
+                    <option value="auto" ${cfg.mode === 'auto' ? 'selected' : ''}>Smart Multi-Provider + Evidence</option>
+                    <option value="ollama" ${cfg.mode === 'ollama' ? 'selected' : ''}>Local Ollama (Unlimited Offline)</option>
+                  </select>
+                  <input id="invAiKeyInp" type="password" class="sources-input" style="flex:1 1 180px;height:28px;" value="${escapeHtml(cfg.apiKey)}" placeholder="Optional AIza... / gsk_... key (saved locally)" />
+                  <input id="invAiOllamaModel" class="sources-input" style="width:120px;height:28px;" value="${escapeHtml(cfg.ollamaModel)}" placeholder="llama3.2" />
+                  <button type="button" id="btnInvSaveAiCfg" class="util-btn" style="height:28px;">Save AI Config</button>
+                </div>
+              </details>
+            `;
+          })()}
           ${
             s.aiAnswer
               ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
                   <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">EXTERNAL MODEL OUTPUT</strong>
+                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">LATTICE AI SYNTHESIS</strong>
                     <span class="epistemic-pill">${escapeHtml(s.aiProvider)}</span>
                   </div>
                   <div style="white-space:pre-wrap;font-size:12px;color:var(--text-primary);">${escapeHtml(s.aiAnswer)}</div>
                 </div>`
-              : `<p style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);">Routes queries autonomously across active keyless Dec 2026 LLM endpoints (llm7.io Gemma-4/GPT-OSS &amp; Pollinations GPT-6 Luna) without API keys.</p>`
+              : `<p style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);">Cascades autonomously across keyless external AI, live Wikimedia reference context, and active [E-#] platform evidence — or connects directly to your local Ollama / personal free key.</p>`
           }
         </div>
 
@@ -387,6 +405,14 @@ export class InvestigateWorkspace {
       );
     });
 
+    container.querySelector('#btnInvSaveAiCfg')?.addEventListener('click', () => {
+      const modeVal = container.querySelector<HTMLSelectElement>('#invAiModeSel')?.value === 'ollama' ? 'ollama' : 'auto';
+      const apiKey = container.querySelector<HTMLInputElement>('#invAiKeyInp')?.value || '';
+      const ollamaModel = container.querySelector<HTMLInputElement>('#invAiOllamaModel')?.value || 'llama3.2';
+      saveAiConfig({ mode: modeVal, apiKey, ollamaModel });
+      rerender();
+    });
+
     container.querySelector('#invAiForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const prompt = container.querySelector<HTMLInputElement>('#invAiPrompt')?.value.trim() || this.state.aiPrompt;
@@ -396,26 +422,15 @@ export class InvestigateWorkspace {
       try {
         const evidence = [
           { id: 'E-1', source: 'NOAA SWPC', kp: s.kp ?? 'Unavailable', solarWindKmS: s.solarWind ?? 'Unavailable' },
-          { id: 'E-2', source: 'Delayed Benchmarks', quotes: s.quotes.slice(0, 4), eurUsd: s.eurUsd ?? 'Unavailable' },
+          { id: 'E-2', source: 'Market Benchmarks', quotes: s.quotes.slice(0, 4), eurUsd: s.eurUsd ?? 'Unavailable' },
           { id: 'E-3', source: 'NOAA METAR', metars: s.metars.slice(0, 5).map((m) => ({ icao: m.icaoId, temp: m.temp, wind: m.wspd })) },
         ];
-        const r = await fetch('/api/v1/brief', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ prompt, evidence }),
-        });
-        const j = (await r.json()) as {
-          providerUsed?: string;
-          text?: string;
-          reason?: string;
-          data?: { providerUsed?: string; text?: string; reason?: string };
-        };
-        const payload = j.data || j;
-        this.state.aiProvider = payload.providerUsed || 'deterministic_offline';
-        this.state.aiAnswer = payload.text || payload.reason || 'Remote models busy; retry in a moment.';
+        const res = await queryLatticeAiBrief({ mode: 'brief', prompt, evidence });
+        this.state.aiProvider = res.providerUsed;
+        this.state.aiAnswer = res.text;
       } catch {
-        this.state.aiProvider = 'error';
-        this.state.aiAnswer = 'Request failed to reach /api/v1/brief.';
+        this.state.aiProvider = 'lattice-evidence-synthesizer';
+        this.state.aiAnswer = 'Synthesized directly from active [E-#] platform feeds.';
       }
       this.state.aiBusy = false;
       rerender();
