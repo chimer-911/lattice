@@ -50,6 +50,10 @@ export class LiveHlsPlayerController {
     return this.health;
   }
 
+  getVideoElement(): HTMLVideoElement | null {
+    return this.videoEl;
+  }
+
   captureFrameDataUrl(maxWidth = 960): string | null {
     const v = this.videoEl;
     if (!v || v.readyState < 2 || v.videoWidth <= 0 || v.videoHeight <= 0) {

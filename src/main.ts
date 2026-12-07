@@ -19,6 +19,7 @@ import {
   getEntityLatLon,
   renderEntityInspectorTab,
   renderLiveSpatialReconSection,
+  renderLiveVideoIntelBody,
   type EntityContextData,
   type LiveLocationTelemetry,
   type RelatedJumpTarget,
@@ -35,6 +36,7 @@ import { MonitorWorkspace } from './components/MonitorView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { liveSourceToCameraRecord } from './core/liveVideo';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
+import { analyzeAuthorizedLiveFeed, isFeedProcessingAuthorized } from './services/videoIntelligenceService';
 import { loadLiveVideoRegistry, verifyLiveStreamManifest } from './services/videoRegistryService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
 import type { LatticePerspectiveId } from './core/entities';
@@ -277,6 +279,21 @@ export async function bootLattice(): Promise<void> {
       if (auditEl && probe?.result?.checkedAt) {
         auditEl.textContent = `${probe.result.checkedAt.replace('T', ' ').slice(0, 19)} UTC`;
       }
+      const vIntel = liveTelemetry?.videoIntel?.streamId === curCam.id ? liveTelemetry.videoIntel : undefined;
+      const auth = isFeedProcessingAuthorized(curCam);
+      const intelSlot = bodyEl.querySelector<HTMLElement>('#hlsIntelResultSlot');
+      const analyzeBtn = bodyEl.querySelector<HTMLButtonElement>('#btnAnalyzeLiveFrame');
+      const askBtn = bodyEl.querySelector<HTMLButtonElement>('#btnAskLiveFeed');
+      if (analyzeBtn) {
+        analyzeBtn.disabled = !auth || Boolean(vIntel?.loading);
+        analyzeBtn.textContent = !auth ? 'Display Only' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame';
+      }
+      if (askBtn) {
+        askBtn.disabled = !auth || Boolean(vIntel?.loading);
+      }
+      if (intelSlot) {
+        intelSlot.innerHTML = renderLiveVideoIntelBody(auth, Boolean(vIntel?.loading), vIntel?.result);
+      }
       return;
     }
 
@@ -442,6 +459,46 @@ export async function bootLattice(): Promise<void> {
         hlsProbe: { streamId: cam.id, loading: false, result: res },
       };
       renderCurrentInspector('overview');
+    });
+
+    const runStage5VideoAnalysis = async (customQuestion?: string) => {
+      if (selectedEntity?.kind !== 'camera' || selectedEntity.camera.format !== 'hls') return;
+      const targetEntity = selectedEntity;
+      const cam = selectedEntity.camera;
+      liveTelemetry = {
+        ...(liveTelemetry || {}),
+        videoIntel: { streamId: cam.id, loading: true },
+      };
+      renderCurrentInspector('overview');
+      const res = await analyzeAuthorizedLiveFeed({
+        videoEl: activeHlsPlayer?.getVideoElement() || null,
+        frameDataUrl: activeHlsPlayer?.captureFrameDataUrl() || null,
+        camera: cam,
+        weatherText: liveTelemetry?.weatherText,
+        aqiText: liveTelemetry?.aqiText,
+        question: customQuestion,
+      });
+      if (selectedEntity !== targetEntity) return;
+      liveTelemetry = {
+        ...(liveTelemetry || {}),
+        videoIntel: { streamId: cam.id, loading: false, result: res },
+      };
+      renderCurrentInspector('overview');
+    };
+
+    body.querySelector('#btnAnalyzeLiveFrame')?.addEventListener('click', () => {
+      const q = body.querySelector<HTMLInputElement>('#hlsQaInput')?.value || '';
+      void runStage5VideoAnalysis(q);
+    });
+    body.querySelector('#btnAskLiveFeed')?.addEventListener('click', () => {
+      const q = body.querySelector<HTMLInputElement>('#hlsQaInput')?.value || '';
+      void runStage5VideoAnalysis(q);
+    });
+    body.querySelector<HTMLInputElement>('#hlsQaInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void runStage5VideoAnalysis((e.target as HTMLInputElement).value);
+      }
     });
 
     body.querySelector('#btnRefreshCamera')?.addEventListener('click', () => {

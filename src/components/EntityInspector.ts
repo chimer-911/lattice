@@ -4,6 +4,7 @@ import { getCountryLiveVideoCoverage, NO_LIVE_VIDEO_MESSAGE, type LiveVideoSourc
 import type { NormalizedAirTrack } from '../core/mobility';
 import type { PropagatedSatellite } from '../core/orbital';
 import { buildCameraCoverageMessage, formatCameraMediaSrc } from '../services/camerasService';
+import { isFeedProcessingAuthorized, type LiveVideoIntelligenceResult } from '../services/videoIntelligenceService';
 import type { LiveManifestProbeResult } from '../services/videoRegistryService';
 import type { InspectorSectionId } from '../shell/LatticeShell';
 import type {
@@ -44,6 +45,50 @@ export interface LiveLocationTelemetry {
     loading: boolean;
     result?: LiveManifestProbeResult;
   };
+  videoIntel?: {
+    streamId?: string;
+    loading: boolean;
+    result?: LiveVideoIntelligenceResult;
+  };
+}
+
+export function renderLiveVideoIntelBody(
+  authorized: boolean,
+  loading: boolean,
+  res?: LiveVideoIntelligenceResult,
+): string {
+  if (loading) {
+    return `<div style="font-size:12px;color:var(--neon-cyan);">Sampling dual-frame motion signal &amp; querying Vision AI engine...</div>`;
+  }
+  if (!res) {
+    return `<div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">
+      ${authorized
+        ? 'Click <strong>Analyze Live Frame</strong> or ask a question below to evaluate weather, lighting, visibility, and active scene motion from the live video buffer.'
+        : 'Display-only public broadcast license: live playback and geospatial correlation are enabled; automated pixel/AI scraping is restricted by license policy.'}
+    </div>`;
+  }
+  const px = res.pixelMetrics;
+  return `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+      <span class="epistemic-pill" style="color:${res.authorized ? '#34d399' : 'var(--tone-amber)'};">
+        ${escapeHtml(res.authorized ? 'VISUAL INTELLIGENCE' : 'DISPLAY ONLY POLICY')}
+      </span>
+      <span class="mono-meta" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(res.providerUsed)}</span>
+    </div>
+    <div style="font-size:12px;color:var(--text-primary);line-height:1.5;margin-bottom:6px;">
+      ${escapeHtml(res.summaryText)}
+    </div>
+    ${px ? `
+      <div class="hls-intel-metrics tabular">
+        <span>Light: <strong>${escapeHtml(px.lightRegime)}</strong> (${px.meanLuma}/255)</span>
+        <span>Motion Δ: <strong>${px.motionDeltaPct !== null ? `${px.motionDeltaPct}%` : '--'}</strong></span>
+        <span>Contrast σ=${px.contrastStd}</span>
+      </div>
+    ` : ''}
+    <div style="font-size:11px;color:var(--text-muted);line-height:1.4;margin-top:4px;">
+      ${escapeHtml(res.weatherCorrelation)} &middot; ${escapeHtml(res.limitationsNote)}
+    </div>
+  `;
 }
 
 export interface EntityContextData {
@@ -516,6 +561,33 @@ export function renderEntityInspectorTab(
               }
             </div>
           </div>
+          ${(() => {
+            const auth = isFeedProcessingAuthorized(cam);
+            const vIntel = ctx.liveTelemetry?.videoIntel?.streamId === cam.id ? ctx.liveTelemetry.videoIntel : undefined;
+            return `
+              <div class="hls-intel-card" id="hlsIntelCard">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+                  <span class="flat-label" style="margin:0;">Stage 5 Video Intelligence</span>
+                  <button type="button" class="util-btn active" id="btnAnalyzeLiveFrame" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:23px;padding:0 9px;font-size:11px;">
+                    ${!auth ? 'Display Only' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame'}
+                  </button>
+                </div>
+                <div class="hls-qa-row">
+                  <input
+                    type="text"
+                    id="hlsQaInput"
+                    class="hls-qa-input"
+                    placeholder="${auth ? 'Ask about lighting, traffic, or weather...' : 'Frame Q&A blocked on display-only broadcast'}"
+                    ${!auth ? 'disabled' : ''}
+                  />
+                  <button type="button" class="util-btn" id="btnAskLiveFeed" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:26px;padding:0 9px;font-size:11px;">Ask</button>
+                </div>
+                <div id="hlsIntelResultSlot" style="margin-top:8px;">
+                  ${renderLiveVideoIntelBody(auth, Boolean(vIntel?.loading), vIntel?.result)}
+                </div>
+              </div>
+            `;
+          })()}
           <table class="kv-table">
             <tbody>
               <tr><td>Provider</td><td>${escapeHtml(cam.operator)}</td></tr>

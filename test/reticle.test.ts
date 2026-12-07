@@ -1611,6 +1611,65 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(mainTs).toContain('destroyActiveHlsPlayer');
     expect(mainTs).toContain('mountHlsStageIfNeeded');
   });
+
+  it('Live Video Intelligence Stage 5: enforces processing authorization, computes pixel/motion telemetry, and gates Vision AI', async () => {
+    const {
+      isFeedProcessingAuthorized,
+      computePixelStatsFromGrid,
+      analyzeAuthorizedLiveFeed,
+    } = await import('../src/services/videoIntelligenceService');
+
+    expect(
+      isFeedProcessingAuthorized({
+        operator: 'Statens vegvesen (Norwegian Public Roads Administration)',
+        licenseTerms: 'Norwegian Licence for Open Government Data (NLOD 2.0)',
+      }),
+    ).toBe(true);
+    expect(
+      isFeedProcessingAuthorized({
+        operator: 'Vision-Environnement / Public Civic Webcams (France)',
+        licenseTerms: 'Public Municipal & Coastal Live Stream Portal (France)',
+      }),
+    ).toBe(false);
+
+    const f1 = new Uint8Array([120, 120, 120, 120, 120, 120]);
+    const f2 = new Uint8Array([180, 120, 120, 40, 120, 120]);
+    const stats = computePixelStatsFromGrid(f2, f1);
+    expect(stats.lightRegime).toBe('Daylight');
+    expect(stats.motionDeltaPct).toBeCloseTo(33.3, 1);
+
+    const blocked = await analyzeAuthorizedLiveFeed({
+      videoEl: null,
+      frameDataUrl: 'data:image/jpeg;base64,abc',
+      camera: {
+        id: 'fr-cam',
+        label: 'Eiffel Tower',
+        region: 'Paris',
+        countryIso2: 'FR',
+        countryName: 'France',
+        lat: 48.85,
+        lon: 2.29,
+        category: 'City Plaza',
+        purposeNote: 'Public plaza',
+        operator: 'Vision-Environnement / Public Civic Webcams (France)',
+        officialSourceUrl: 'https://www.vision-environnement.com/',
+        licenseTerms: 'Public Municipal & Coastal Live Stream Portal (France)',
+        accessMethod: 'direct_https',
+        format: 'hls',
+        streamUrl: 'https://example.com/master.m3u8',
+        corsPlayable: true,
+        status: 'verified_working',
+        lastCheckedAt: new Date().toISOString(),
+      },
+    });
+    expect(blocked.authorized).toBe(false);
+    expect(blocked.providerUsed).toBe('policy-guard');
+
+    const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    expect(inspTs).toContain('btnAnalyzeLiveFrame');
+    expect(inspTs).toContain('hlsIntelResultSlot');
+    expect(inspTs).toContain('hlsQaInput');
+  });
 });
 
 void haversineKm;

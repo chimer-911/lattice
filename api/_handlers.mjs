@@ -1492,18 +1492,68 @@ export async function handleV1Api(req, res) {
         error: 'Feed does not permit frame analysis or automated processing.',
       }, { degraded: true }), 0);
     }
+    const headerKey = typeof req.headers['x-provider-key'] === 'string' ? req.headers['x-provider-key'].trim() : '';
     const imageUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
-    const prompt = String(body.prompt || 'Describe visible weather, traffic/mobility, environment conditions, and uncertainty concisely. Do not identify individuals.').slice(0, 600);
+    const contextSummary = typeof body.contextSummary === 'string' ? body.contextSummary.trim().slice(0, 350) : '';
+    const basePrompt = String(body.prompt || 'Describe visible weather, traffic/mobility, environment conditions, and uncertainty concisely. Do not identify individuals.').slice(0, 500);
+    const fullPrompt = contextSummary ? `${basePrompt}\n\nVerified Feed Context: ${contextSummary}` : basePrompt;
+
     if (!imageUrl.startsWith('data:image/') || imageUrl.length > 1_800_000) {
       return sendJson(res, 400, envelope('reticle_vision', 'derived_calc', 'live', {
         error: 'Valid data:image/* payload under 1.8MB required.',
       }, { degraded: true }), 0);
     }
+
+    const attempts = [];
+    const geminiKey = process.env.GEMINI_API_KEY || (headerKey.startsWith('AIza') ? headerKey : '');
+    if (geminiKey) {
+      try {
+        const mimeMatch = imageUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (mimeMatch) {
+          const gr = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: {
+                  parts: [{ text: 'You are LATTICE Live Video Intelligence. Describe strictly what is visually observable in the authorized frame. Note lighting, weather, and ambiguity. Never infer personal identities or biometrics.' }],
+                },
+                contents: [{
+                  parts: [
+                    { text: fullPrompt },
+                    { inlineData: { mimeType: mimeMatch[1], data: mimeMatch[2] } },
+                  ],
+                }],
+              }),
+              signal: AbortSignal.timeout(12000),
+            },
+          );
+          if (gr.ok) {
+            const gj = await gr.json();
+            const gText = gj?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+            if (gText) {
+              attempts.push({ provider: 'gemini-2.5-flash', status: 'ok' });
+              return sendJson(res, 200, envelope('reticle_vision', 'model_estimate', 'near_realtime', {
+                providerUsed: 'gemini-2.5-flash',
+                keyless: !headerKey,
+                attempts,
+                analysis: gText,
+              }), 0);
+            }
+          }
+          attempts.push({ provider: 'gemini-2.5-flash', status: `http_${gr.status}` });
+        }
+      } catch (err) {
+        attempts.push({ provider: 'gemini-2.5-flash', status: err?.name || 'error' });
+      }
+    }
+
     const visionRoutes = [
       { name: 'llm7/gemma4:31b', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'gemma4:31b' },
+      { name: 'pollinations/openai', host: 'pollinations.ai', endpoint: 'https://text.pollinations.ai/openai', model: 'openai' },
       { name: 'llm7/minimax-m3', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'minimax-m3' },
     ];
-    const attempts = [];
     for (const rt of visionRoutes) {
       if ((upstreamCooldownUntil.get(`llm:${rt.host}`) || 0) > Date.now()) {
         attempts.push({ provider: rt.name, status: 'cooldown' });
@@ -1523,7 +1573,7 @@ export async function handleV1Api(req, res) {
               {
                 role: 'user',
                 content: [
-                  { type: 'text', text: prompt },
+                  { type: 'text', text: fullPrompt },
                   { type: 'image_url', image_url: { url: imageUrl } },
                 ],
               },
@@ -1533,9 +1583,9 @@ export async function handleV1Api(req, res) {
           }),
           signal: AbortSignal.timeout(12000),
         });
-        if (r.status === 429) {
-          upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 15000);
-          attempts.push({ provider: rt.name, status: 'http_429' });
+        if (r.status === 429 || r.status === 402) {
+          upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 20000);
+          attempts.push({ provider: rt.name, status: `http_${r.status}` });
           continue;
         }
         if (!r.ok) {
@@ -1562,7 +1612,7 @@ export async function handleV1Api(req, res) {
       keyless: true,
       attempts,
       analysis: null,
-      reason: 'Keyless vision models busy or rate-limited; retry shortly.',
+      reason: 'Keyless vision models busy or rate-limited; falling back to local pixel signal and spatial telemetry.',
     }, { degraded: true }), 0);
   }
 
