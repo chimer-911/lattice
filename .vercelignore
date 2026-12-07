@@ -1,0 +1,6 @@
+node_modules
+dist
+public/data/cameras_index.json
+public/data/cameras_video.json
+.vercel
+.env*

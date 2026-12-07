@@ -1,0 +1,1500 @@
+import dns from 'node:dns';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { SOURCE_DEFINITIONS } from './_registry.mjs';
+
+try { dns.setDefaultResultOrder('ipv4first'); } catch {}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CAM_VERIFIED_PATH = fs.existsSync(path.resolve(__dirname, '../public/data/cameras_verified.json'))
+  ? path.resolve(__dirname, '../public/data/cameras_verified.json')
+  : path.resolve(process.cwd(), 'public/data/cameras_verified.json');
+
+const upstreamCooldownUntil = new Map();
+
+export function resetUpstreamCooldowns() {
+  upstreamCooldownUntil.clear();
+}
+
+export async function fetchJsonWithBackoff(
+  url,
+  { providerKey = '', timeoutMs = 6000, headers = {}, retries = 2 } = {},
+) {
+  const key = providerKey || (() => {
+    try { return new URL(url).hostname; } catch { return url; }
+  })();
+
+  const cooldownTs = upstreamCooldownUntil.get(key) || 0;
+  if (cooldownTs > Date.now()) {
+    const secs = Math.max(1, Math.ceil((cooldownTs - Date.now()) / 1000));
+    return {
+      ok: false,
+      status: 429,
+      rateLimited: true,
+      degraded: true,
+      reason: `Rate limit cooldown active for ${key} (${secs}s remaining)`,
+      data: null,
+    };
+  }
+
+  let lastReason = 'Upstream request failed';
+  let lastStatus = 0;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      lastStatus = r.status;
+      if (r.status === 429) {
+        const retryAfterSec = Number(r.headers?.get?.('retry-after') || '');
+        const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(45000, retryAfterSec * 1000)
+          : Math.min(30000, 15000 * (attempt + 1));
+        if (waitMs <= 1200 && attempt < retries) {
+          await new Promise((res) => setTimeout(res, waitMs));
+          continue;
+        }
+        upstreamCooldownUntil.set(key, Date.now() + waitMs);
+        return {
+          ok: false,
+          status: 429,
+          rateLimited: true,
+          degraded: true,
+          reason: `Rate limited by ${key} (HTTP 429)`,
+          data: null,
+        };
+      }
+      if (r.status >= 500 && attempt < retries) {
+        lastReason = `Upstream error HTTP ${r.status}`;
+        await new Promise((res) => setTimeout(res, 220 * (attempt + 1)));
+        continue;
+      }
+      if (!r.ok) {
+        return {
+          ok: false,
+          status: r.status,
+          rateLimited: false,
+          degraded: true,
+          reason: `Upstream HTTP ${r.status}`,
+          data: null,
+        };
+      }
+      const rawText = await r.text();
+      try {
+        const parsed = JSON.parse(rawText);
+        if (parsed == null || typeof parsed !== 'object') {
+          return {
+            ok: false,
+            status: r.status,
+            rateLimited: false,
+            degraded: true,
+            reason: 'Malformed non-object JSON payload from upstream',
+            data: null,
+          };
+        }
+        return { ok: true, status: r.status, rateLimited: false, degraded: false, reason: null, data: parsed };
+      } catch {
+        return {
+          ok: false,
+          status: r.status,
+          rateLimited: false,
+          degraded: true,
+          reason: 'Corrupted or non-JSON upstream response',
+          data: null,
+        };
+      }
+    } catch (err) {
+      lastReason = err?.name === 'TimeoutError' ? `Upstream timeout after ${timeoutMs}ms` : 'Network failure';
+      if (attempt < retries) {
+        await new Promise((res) => setTimeout(res, 200 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    status: lastStatus || 502,
+    rateLimited: lastStatus === 429,
+    degraded: true,
+    reason: lastReason,
+    data: null,
+  };
+}
+
+let ALLOWED_CAM_HOSTS = null;
+const AUDITED_AGENCY_SUFFIXES = [
+  'tfl.gov.uk', 'digitraffic.fi', 'vegvesen.no', 'trafficnz.info',
+  'data.one.gov.hk', 'data.gov.sg', 'dot.ca.gov', 'alertcalifornia.org',
+  '511on.ca', '511ga.org', 'fl511.com', '511.idaho.gov', '511la.org',
+  'dotd.la.gov', '511.alberta.ca', 'manitoba511.ca', 'hotline.gov.sk.ca',
+  'vegagerdin.is', 'algotraffic.com', 'az511.gov', 'tripcheck.com',
+  'wsdot.wa.gov', 'dot.state.oh.us', 'dot.state.mn.us', 'iowadot.gov',
+  'sha.maryland.gov', 'vdotcameras.com', 'deldot.gov', 'goakamai.org',
+  'nps.gov', 'seattle.gov', 'trimarc.org', 'klcg.gov.tw', 'hessen.de',
+  'cianjurkab.go.id', 'magelangkota.go.id', 'tasikmalayakota.go.id', 'padang.go.id',
+  'mississauga.ca',
+];
+
+function getAllowedHosts() {
+  if (ALLOWED_CAM_HOSTS) return ALLOWED_CAM_HOSTS;
+  const hosts = new Set();
+  try {
+    if (fs.existsSync(CAM_VERIFIED_PATH)) {
+      const idx = JSON.parse(fs.readFileSync(CAM_VERIFIED_PATH, 'utf8'));
+      for (const cam of idx.cameras || []) {
+        try {
+          const u = new URL(cam.streamUrl);
+          hosts.add(u.hostname.toLowerCase());
+        } catch {}
+      }
+    }
+  } catch {}
+  ALLOWED_CAM_HOSTS = hosts;
+  return hosts;
+}
+
+export function resetAllowedCamHostsCache() {
+  ALLOWED_CAM_HOSTS = null;
+}
+
+export function isCameraTargetAllowed(targetUrl) {
+  const h = targetUrl.hostname.toLowerCase();
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]|fc00:|fe80:)/.test(h)) {
+    return false;
+  }
+  if (h.endsWith('.local') || h.endsWith('.internal')) return false;
+  if (h === 's3-eu-west-1.amazonaws.com') {
+    return targetUrl.pathname.startsWith('/jamcams.tfl.gov.uk/');
+  }
+  if (getAllowedHosts().has(h)) return true;
+  return AUDITED_AGENCY_SUFFIXES.some((sfx) => h === sfx || h.endsWith('.' + sfx));
+}
+
+function setCors(res) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+}
+
+function parseQuery(req) {
+  const url = new URL(req.url || '/', 'http://127.0.0.1');
+  return Object.fromEntries(url.searchParams.entries());
+}
+
+function sendJson(res, status, data, cacheSec = 30) {
+  setCors(res);
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (cacheSec > 0) res.setHeader('Cache-Control', `public, max-age=${cacheSec}, s-maxage=${cacheSec}`);
+  res.end(JSON.stringify(data));
+}
+
+/**
+ * Pure Node minimal single-entry ZIP inflater for live GDELT 15-min export CSV.zip
+ */
+function unzipFirstFile(buf) {
+  if (!buf || buf.length < 30 || buf.readUInt32LE(0) !== 0x04034b50) {
+    throw new Error(`Invalid ZIP signature (${buf?.length || 0}B)`);
+  }
+  const compMethod = buf.readUInt16LE(8);
+  const compSize = buf.readUInt32LE(18);
+  const nameLen = buf.readUInt16LE(26);
+  const extraLen = buf.readUInt16LE(28);
+  const start = 30 + nameLen + extraLen;
+  if (start >= buf.length) throw new Error('Truncated ZIP header');
+  if (compMethod === 0) {
+    const end = compSize > 0 ? Math.min(buf.length, start + compSize) : buf.length;
+    return buf.subarray(start, end).toString('utf8');
+  }
+  if (compMethod === 8) {
+    return zlib.inflateRawSync(buf.subarray(start)).toString('utf8');
+  }
+  throw new Error(`Unsupported ZIP method ${compMethod}`);
+}
+
+export async function handleCamProxy(req, res) {
+  setCors(res);
+  if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+  const q = parseQuery(req);
+  const url = q.url || q.u;
+  if (!url) return sendJson(res, 400, { error: 'Missing ?url=' }, 0);
+
+  let target;
+  try {
+    target = new URL(url);
+  } catch {
+    return sendJson(res, 400, { error: 'Malformed URL' }, 0);
+  }
+  if (!['http:', 'https:'].includes(target.protocol) || !isCameraTargetAllowed(target)) {
+    return sendJson(res, 403, { error: `Host excluded from audited public feed proxy: ${target.hostname}` }, 0);
+  }
+
+  try {
+    const upstream = await fetch(target.toString(), {
+      headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!upstream.ok) {
+      res.statusCode = upstream.status;
+      res.end(`Upstream returned ${upstream.status}`);
+      return;
+    }
+    const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+
+    // Handle live MJPEG (multipart/x-mixed-replace) streams without waiting for EOF: extract first full JPEG frame
+    if (ct.toLowerCase().includes('multipart') && upstream.body) {
+      const reader = upstream.body.getReader();
+      const chunks = [];
+      let total = 0;
+      let combined = Buffer.alloc(0);
+      const deadline = Date.now() + 4500;
+      try {
+        while (Date.now() < deadline && total < 650000) {
+          const { value, done } = await reader.read();
+          if (done || !value) break;
+          chunks.push(Buffer.from(value));
+          total += value.length;
+          combined = Buffer.concat(chunks);
+          const soi = combined.indexOf(Buffer.from([0xff, 0xd8]));
+          if (soi !== -1) {
+            const eoi = combined.indexOf(Buffer.from([0xff, 0xd9]), soi + 2);
+            if (eoi !== -1) {
+              const frame = combined.subarray(soi, eoi + 2);
+              await reader.cancel().catch(() => {});
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'image/jpeg');
+              res.setHeader('Cache-Control', q.thumb === '1' ? 'public, max-age=12, s-maxage=12' : 'no-store');
+              res.end(frame);
+              return;
+            }
+          }
+        }
+      } catch {}
+      await reader.cancel().catch(() => {});
+      return sendJson(res, 502, { error: 'Timed out waiting for complete MJPEG frame' }, 0);
+    }
+
+    // Rewrite both playlist lines and #EXT-X-MAP / #EXT-X-KEY URI="..." attributes so fMP4/CMAF HLS streams cleanly
+    if (ct.includes('mpegurl') || target.pathname.endsWith('.m3u8')) {
+      const text = await upstream.text();
+      const rewriteUri = (raw) => {
+        try {
+          const abs = new URL(raw, target).toString();
+          return `/api/cam?url=${encodeURIComponent(abs)}`;
+        } catch {
+          return raw;
+        }
+      };
+      const rewritten = text.split(/\r?\n/).map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return line;
+        if (trimmed.startsWith('#')) {
+          return line.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${rewriteUri(uri)}"`);
+        }
+        return rewriteUri(trimmed);
+      }).join('\n');
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.end(rewritten);
+      return;
+    }
+
+    let outCt = ct;
+    if ((outCt === 'application/octet-stream' || outCt.includes('trolltech.linguist')) && target.pathname.toLowerCase().endsWith('.ts')) {
+      outCt = 'video/mp2t';
+    } else if (outCt === 'application/octet-stream' && /\.(jpe?g|png|webp)(\?|$)/i.test(target.pathname)) {
+      outCt = target.pathname.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+    }
+    res.statusCode = 200;
+    res.setHeader('Content-Type', outCt);
+    res.setHeader('Cache-Control', 'public, max-age=10');
+    if (upstream.body) {
+      Readable.fromWeb(upstream.body).pipe(res);
+      return;
+    }
+    res.end(Buffer.from(await upstream.arrayBuffer()));
+  } catch (err) {
+    sendJson(res, 502, { error: err.message }, 0);
+  }
+}
+
+export async function handleIntelProxy(req, res) {
+  setCors(res);
+  if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+  const q = parseQuery(req);
+  const type = q.type || 'status';
+
+  try {
+    if (type === 'adsb') {
+      const lat = Number(q.lat ?? 51.5);
+      const lon = Number(q.lon ?? -0.1);
+      const dist = Math.min(250, Math.max(10, Number(q.dist ?? 150)));
+      const urls = [
+        `https://opendata.adsb.fi/api/v2/lat/${lat}/lon/${lon}/dist/${dist}`,
+        `https://api.adsb.lol/v2/lat/${lat}/lon/${lon}/dist/${dist}`,
+      ];
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { headers: { 'User-Agent': 'ReticleOSINT/2.0' }, signal: AbortSignal.timeout(7000) });
+          if (r.ok) {
+            const json = await r.json();
+            return sendJson(res, 200, { source: new URL(u).hostname, aircraft: json.aircraft || json.ac || [] }, 12);
+          }
+        } catch {}
+      }
+      return sendJson(res, 200, { degraded: true, source: 'fallback', aircraft: [] }, 15);
+    }
+
+    if (type === 'satellites') {
+      const allowed = new Set(['stations', 'visual', 'resource', 'military', 'active']);
+      const group = allowed.has(q.group) ? q.group : 'visual';
+      try {
+        const r = await fetch(`https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=json`, {
+          headers: { 'User-Agent': 'ReticleOSINT/2.0' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (r.ok) {
+          const list = await r.json();
+          const limit = Math.min(1800, Number(q.limit || 600));
+          return sendJson(res, 200, { group, total: list.length, satellites: list.slice(0, limit) }, 300);
+        }
+      } catch {}
+      return sendJson(res, 200, { degraded: true, group, total: 0, satellites: [] }, 30);
+    }
+
+    if (type === 'ioda') {
+      const cc = String(q.country || '').replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 2);
+      if (cc.length !== 2) {
+        return sendJson(res, 200, { country: null, degraded: true, reason: 'ISO-2 country code required to query IODA outages', events: [], signals: [] }, 60);
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const from = now - 86400 * 3;
+      const [evR, sigR] = await Promise.all([
+        fetch(`https://api.ioda.inetintel.cc.gatech.edu/v2/outages/events?entityType=country&entityCode=${cc}&from=${from}&until=${now}`, { signal: AbortSignal.timeout(4200) }).catch(() => null),
+        fetch(`https://api.ioda.inetintel.cc.gatech.edu/v2/signals/raw/country/${cc}?from=${from}&until=${now}`, { signal: AbortSignal.timeout(4200) }).catch(() => null),
+      ]);
+      const ok = Boolean(evR?.ok || sigR?.ok);
+      const events = evR?.ok ? await evR.json().catch(() => ({ data: [] })) : { data: [] };
+      const signals = sigR?.ok ? await sigR.json().catch(() => ({ data: [] })) : { data: [] };
+      return sendJson(res, 200, { country: cc, degraded: !ok, events: events.data || [], signals: signals.data?.[0] || [] }, ok ? 120 : 30);
+    }
+
+    if (type === 'c2') {
+      return sendJson(res, 200, { deprecated: true, count: 0, nodes: [], reason: 'Malware/IP lists removed in favor of infrastructure & vulnerability advisories.' }, 600);
+    }
+
+    if (type === 'kev') {
+      try {
+        const r = await fetch('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { signal: AbortSignal.timeout(9000) });
+        if (!r.ok) return sendJson(res, 200, { catalogVersion: '', count: 0, latest: [] }, 60);
+        const json = await r.json();
+        const sorted = (json.vulnerabilities || []).slice(-30).reverse();
+        return sendJson(res, 200, { catalogVersion: json.catalogVersion, count: json.count, latest: sorted }, 600);
+      } catch {
+        return sendJson(res, 200, { catalogVersion: '', count: 0, latest: [] }, 60);
+      }
+    }
+
+    if (type === 'metar') {
+      const ids = String(q.ids || 'KJFK,EGLL,RJTT,OMDB,VABB,WSSS,EDDF').replace(/[^a-zA-Z0-9,]/g, '').slice(0, 120);
+      try {
+        const r = await fetch(`https://aviationweather.gov/api/data/metar?ids=${ids}&format=json`, { signal: AbortSignal.timeout(7000) });
+        if (!r.ok) return sendJson(res, 200, { metars: [] }, 60);
+        const json = await r.json();
+        return sendJson(res, 200, { metars: Array.isArray(json) ? json : [] }, 120);
+      } catch {
+        return sendJson(res, 200, { metars: [] }, 60);
+      }
+    }
+
+    if (type === 'launches') {
+      try {
+        const r = await fetch('https://ll.thespacedevs.com/2.2.0/launch/upcoming/?limit=10', { signal: AbortSignal.timeout(8000) });
+        if (!r.ok) return sendJson(res, 200, { results: [] }, 60);
+        const json = await r.json();
+        return sendJson(res, 200, { results: json.results || [] }, 300);
+      } catch {
+        return sendJson(res, 200, { results: [] }, 60);
+      }
+    }
+
+    if (type === 'cables') {
+      try {
+        const r = await fetch('https://www.submarinecablemap.com/api/v3/cable/all.json', { signal: AbortSignal.timeout(8000) });
+        if (!r.ok) return sendJson(res, 200, { total: 0, cables: [] }, 120);
+        const all = await r.json();
+        return sendJson(res, 200, { total: all.length, cables: all }, 3600);
+      } catch {
+        return sendJson(res, 200, { total: 0, cables: [] }, 120);
+      }
+    }
+
+    if (type === 'cablegeo') {
+      try {
+        const r = await fetch('https://www.submarinecablemap.com/api/v3/cable/cable-geo.json', { signal: AbortSignal.timeout(8000) });
+        if (!r.ok) return sendJson(res, 200, { type: 'FeatureCollection', features: [] }, 120);
+        return sendJson(res, 200, await r.json(), 3600);
+      } catch {
+        return sendJson(res, 200, { type: 'FeatureCollection', features: [] }, 120);
+      }
+    }
+
+    if (type === 'fx') {
+      try {
+        const r = await fetch('https://api.frankfurter.app/latest?from=USD', { signal: AbortSignal.timeout(7000) });
+        if (!r.ok) return sendJson(res, 200, { rates: {} }, 60);
+        return sendJson(res, 200, await r.json(), 300);
+      } catch {
+        return sendJson(res, 200, { rates: {} }, 60);
+      }
+    }
+
+    if (type === 'sgcams') {
+      const r = await fetch('https://api.data.gov.sg/v1/transport/traffic-images', { signal: AbortSignal.timeout(6000) });
+      if (!r.ok) return sendJson(res, 200, { cameras: [] }, 30);
+      const j = await r.json();
+      const cams = (j?.items?.[0]?.cameras || []).map((c) => ({
+        id: c.camera_id,
+        lat: c.location?.latitude,
+        lon: c.location?.longitude,
+        url: c.image,
+        timestamp: c.timestamp,
+      }));
+      return sendJson(res, 200, { cameras: cams }, 45);
+    }
+
+    if (type === 'news') {
+      const query = encodeURIComponent(q.q || 'geopolitics conflict');
+      const r = await fetch(`https://news.google.com/rss/search?q=${query}&hl=en-US&gl=US&ceid=US:en`, { signal: AbortSignal.timeout(8000) });
+      const xml = await r.text();
+      const items = [];
+      for (const blk of (xml.match(/<item>[\s\S]*?<\/item>/g) || []).slice(0, 18)) {
+        const tag = (k) => (blk.match(new RegExp(`<${k}[^>]*>([\\s\\S]*?)<\\/${k}>`))?.[1] || '')
+          .replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim();
+        items.push({ title: tag('title'), link: tag('link'), pubDate: tag('pubDate'), source: tag('source') });
+      }
+      return sendJson(res, 200, { query: q.q, items }, 180);
+    }
+
+    if (type === 'gdelt') {
+      const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36' };
+      const events = [];
+      let exportUrl = '';
+      try {
+        const luR = await fetch('http://data.gdeltproject.org/gdeltv2/lastupdate.txt', { headers, signal: AbortSignal.timeout(4500) });
+        if (luR.ok) {
+          const lu = await luR.text();
+          exportUrl = lu.split(/\r?\n/).find((l) => l.includes('export.CSV.zip'))?.trim().split(/\s+/).pop() || '';
+          if (exportUrl) {
+            const zipResp = await fetch(exportUrl, { headers, signal: AbortSignal.timeout(5500) });
+            if (zipResp.ok) {
+              const zipBuf = Buffer.from(await zipResp.arrayBuffer());
+              if (zipBuf.length >= 30 && zipBuf.readUInt32LE(0) === 0x04034b50) {
+                const csv = unzipFirstFile(zipBuf);
+                for (const line of csv.split(/\r?\n/)) {
+                  if (!line) continue;
+                  const c = line.split('\t');
+                  const lat = Number(c[56]);
+                  const lon = Number(c[57]);
+                  if (!Number.isFinite(lat) || !Number.isFinite(lon) || (lat === 0 && lon === 0)) continue;
+                  events.push({
+                    id: c[0],
+                    date: c[1],
+                    actor1: c[6] || c[5] || '',
+                    actor2: c[16] || c[15] || '',
+                    eventCode: c[26],
+                    quadClass: Number(c[29]),
+                    goldstein: Number(c[30]),
+                    tone: Number(c[34]),
+                    countryIso: c[53] || '',
+                    place: c[52] || '',
+                    lat,
+                    lon,
+                    url: c[60] || '',
+                  });
+                  if (events.length >= 250) break;
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+
+      if (events.length === 0) {
+        try {
+          const geoR = await fetch('https://api.gdeltproject.org/api/v2/geo/geo?query=(conflict%20OR%20protest%20OR%20security%20OR%20border)&mode=PointData&format=GeoJSON&timespan=180min', {
+            headers,
+            signal: AbortSignal.timeout(3500),
+          });
+          if (geoR.ok) {
+            const gj = await geoR.json();
+            exportUrl = 'gdelt-geo-v2';
+            for (const f of (gj.features || []).slice(0, 200)) {
+              const lon = Number(f.geometry?.coordinates?.[0]);
+              const lat = Number(f.geometry?.coordinates?.[1]);
+              if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+              events.push({
+                id: `geo-${events.length}`,
+                date: new Date().toISOString().slice(0, 10),
+                actor1: f.properties?.name || 'Global Event',
+                actor2: 'GDELT GEO',
+                eventCode: 'GEO',
+                quadClass: 3,
+                goldstein: -2.0,
+                tone: -1.5,
+                countryIso: '',
+                place: f.properties?.name || '',
+                lat,
+                lon,
+                url: '',
+              });
+            }
+          }
+        } catch {}
+      }
+
+      if (events.length === 0) {
+        return sendJson(
+          res,
+          200,
+          { exportUrl: null, degraded: true, reason: 'GDELT v2 endpoints unavailable or timed out', count: 0, events: [] },
+          60,
+        );
+      }
+
+      return sendJson(res, 200, { exportUrl, degraded: false, count: events.length, events }, 300);
+    }
+
+    if (type === 'eonet') {
+      try {
+        const er = await fetch('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=25', {
+          headers: { 'User-Agent': 'RETICLE/2.0 (Open Science Platform)' },
+          signal: AbortSignal.timeout(5500),
+        });
+        if (!er.ok) throw new Error(`HTTP ${er.status}`);
+        const ej = await er.json();
+        const events = (ej?.events || [])
+          .map((ev) => {
+            const g = Array.isArray(ev.geometry) ? ev.geometry[ev.geometry.length - 1] : null;
+            const coords = Array.isArray(g?.coordinates) ? g.coordinates : null;
+            if (!coords || coords.length < 2) return null;
+            const lon = Number(coords[0]);
+            const lat = Number(coords[1]);
+            if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+            return {
+              id: String(ev.id || ''),
+              title: String(ev.title || 'Natural Event'),
+              category: String(ev.categories?.[0]?.title || 'Disaster'),
+              date: g?.date || null,
+              link: ev.link || (Array.isArray(ev.sources) && ev.sources[0]?.url) || 'https://eonet.gsfc.nasa.gov/',
+              lat,
+              lon,
+            };
+          })
+          .filter(Boolean);
+        return sendJson(res, 200, { source: 'NASA EONET v3', degraded: false, count: events.length, events }, 600);
+      } catch (err) {
+        return sendJson(res, 200, { source: 'NASA EONET v3', degraded: true, reason: err.message, count: 0, events: [] }, 60);
+      }
+    }
+
+    if (type === 'overpass') {
+      const s = Number(q.south), w = Number(q.west), n = Number(q.north), e = Number(q.east);
+      if (![s, w, n, e].every(Number.isFinite)) return sendJson(res, 400, { error: 'Invalid bbox' }, 0);
+      const span = Math.max(Math.abs(n - s), Math.abs(e - w));
+      if (span > 8) return sendJson(res, 400, { error: 'Overpass bbox span too wide (>8 deg)' }, 0);
+      const ql = `[out:json][timeout:6];(node["aeroway"="aerodrome"](${s},${w},${n},${e});node["power"="plant"](${s},${w},${n},${e});node["harbour"="yes"](${s},${w},${n},${e});node["seaport"="yes"](${s},${w},${n},${e}););out center 100;`;
+      const mirrors = [
+        'https://overpass-api.de/api/interpreter',
+        'https://overpass.kumi.systems/api/interpreter',
+      ];
+      let json = null;
+      for (const m of mirrors) {
+        try {
+          const r = await fetch(m, {
+            method: 'POST',
+            headers: { 'User-Agent': 'ReticleOpenSituational/2.0', 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: 'data=' + encodeURIComponent(ql),
+            signal: AbortSignal.timeout(4800),
+          });
+          if (r.ok && (r.headers.get('content-type') || '').includes('json')) {
+            json = await r.json();
+            break;
+          }
+        } catch {}
+      }
+      const nodes = (json?.elements || []).map((el) => ({
+        id: el.id,
+        lat: el.lat ?? el.center?.lat,
+        lon: el.lon ?? el.center?.lon,
+        kind: el.tags?.aeroway ? 'aerodrome' : el.tags?.power ? 'power' : 'harbour',
+        name: el.tags?.name || el.tags?.operator || 'OSM Civil Infrastructure',
+        webcamUrl: null,
+      })).filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+      return sendJson(res, 200, { degraded: json === null, count: nodes.length, nodes }, 300);
+    }
+
+    if (type === 'weather') {
+      const lat = Number(q.lat), lon = Number(q.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'lat/lon required' }, 0);
+      const [wR, aqR] = await Promise.all([
+        fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,cloud_cover,wind_speed_10m,wind_direction_10m,visibility`, { signal: AbortSignal.timeout(7000) }),
+        fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=pm2_5,us_aqi`, { signal: AbortSignal.timeout(7000) }),
+      ]);
+      const weather = wR.ok ? (await wR.json()).current : null;
+      const air = aqR.ok ? (await aqR.json()).current : null;
+      return sendJson(res, 200, { weather, air }, 180);
+    }
+
+    if (type === 'elev') {
+      const lats = String(q.lats || '').slice(0, 450);
+      const lons = String(q.lons || '').slice(0, 450);
+      if (!lats || !lons) return sendJson(res, 400, { error: 'lats and lons query params required' }, 0);
+      const r = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${encodeURIComponent(lats)}&longitude=${encodeURIComponent(lons)}`, {
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!r.ok) return sendJson(res, 200, { elevation: [] }, 60);
+      return sendJson(res, 200, await r.json(), 3600);
+    }
+
+    if (type === 'spacewx') {
+      const safeJ = (u, ms = 6000) => fetch(u, { signal: AbortSignal.timeout(ms) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const [wind, mag, xray, kp, aurora, donkiRes] = await Promise.all([
+        safeJ('https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json'),
+        safeJ('https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json'),
+        safeJ('https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json'),
+        safeJ('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json'),
+        safeJ('https://services.swpc.noaa.gov/json/ovation_aurora_latest.json'),
+        fetchJsonWithBackoff('https://api.nasa.gov/DONKI/CME?api_key=DEMO_KEY', {
+          providerKey: 'nasa_donki',
+          timeoutMs: 6500,
+          retries: 1,
+        }),
+      ]);
+      const donki = donkiRes.ok ? donkiRes.data : null;
+      const latestWind = Array.isArray(wind) ? [...wind].reverse().find((w) => w.proton_speed != null) || wind.slice(-1)[0] : null;
+      const latestMag = Array.isArray(mag) ? [...mag].reverse().find((m) => m.bt != null) || mag.slice(-1)[0] : null;
+      const xraySeries = Array.isArray(xray) ? xray.filter((x) => x.energy === '0.1-0.8nm').slice(-36).map((x) => ({ t: x.time_tag, flux: x.flux })) : [];
+      const auroraHotspots = (aurora?.coordinates || [])
+        .filter((pt, idx) => pt[2] >= 25 && idx % 6 === 0)
+        .slice(0, 320)
+        .map((pt) => [pt[0] > 180 ? pt[0] - 360 : pt[0], pt[1], pt[2]]);
+      const cmes = (Array.isArray(donki) ? donki.slice(-5).reverse() : []).map((c) => ({
+        id: c.activityID,
+        time: c.startTime,
+        speed: c.cmeAnalyses?.[0]?.speed || null,
+        halfAngle: c.cmeAnalyses?.[0]?.halfAngle || null,
+        note: (c.note || '').slice(0, 140),
+      }));
+      const degradedFeeds = donkiRes.ok ? [] : [{ source: 'NASA DONKI CME', reason: donkiRes.reason, rateLimited: donkiRes.rateLimited }];
+      return sendJson(res, 200, {
+        wind: latestWind,
+        mag: latestMag,
+        xraySeries,
+        kp: Array.isArray(kp) ? kp.slice(-8) : [],
+        auroraHotspots,
+        cmes,
+        degradedFeeds,
+      }, 120);
+    }
+
+    if (type === 'peering') {
+      const cc = String(q.country || '').replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 2);
+      if (cc.length !== 2) {
+        return sendJson(res, 200, { country: null, degraded: true, reason: 'ISO-2 country code required for PeeringDB lookup', ixps: [] }, 60);
+      }
+      const pRes = await fetchJsonWithBackoff(`https://www.peeringdb.com/api/ix?country=${cc}&limit=24`, {
+        providerKey: 'peeringdb',
+        headers: { 'User-Agent': 'ReticleOSINT/2.0' },
+        timeoutMs: 6500,
+        retries: 1,
+      });
+      if (!pRes.ok) {
+        return sendJson(res, 200, {
+          country: cc,
+          degraded: true,
+          rateLimited: pRes.rateLimited,
+          reason: pRes.reason || 'PeeringDB unavailable',
+          ixps: [],
+        }, 60);
+      }
+      const rawIxps = Array.isArray(pRes.data?.data) ? pRes.data.data : [];
+      return sendJson(res, 200, {
+        country: cc,
+        degraded: false,
+        ixps: rawIxps.map((x) => ({ id: x.id, name: x.name, city: x.city, country: x.country, netCount: x.net_count, facCount: x.fac_count })),
+      }, 600);
+    }
+
+    if (type === 'firms') {
+      try {
+        const r = await fetch('https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_Global_24h.csv', { signal: AbortSignal.timeout(9000) });
+        if (!r.ok) return sendJson(res, 200, { fires: [] }, 120);
+        const csv = await r.text();
+        const fires = [];
+        const lines = csv.split(/\r?\n/);
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const c = lines[i].split(',');
+          const lat = Number(c[0]), lon = Number(c[1]), brightness = Number(c[2]), conf = Number(c[8] || 0), frp = Number(c[11] || 0);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon) || conf < 55) continue;
+          fires.push({ lat, lon, brightness, conf, frp, date: c[5], time: c[6], sat: c[7] });
+        }
+        fires.sort((a, b) => b.frp - a.frp);
+        return sendJson(res, 200, { source: 'NASA FIRMS MODIS C6.1 24h', count: fires.length, fires: fires.slice(0, 650) }, 600);
+      } catch {
+        return sendJson(res, 200, { source: 'NASA FIRMS', count: 0, fires: [] }, 120);
+      }
+    }
+
+    if (type === 'rainviewer') {
+      try {
+        const r = await fetch('https://api.rainviewer.com/public/weather-maps.json', { signal: AbortSignal.timeout(6500) });
+        if (!r.ok) return sendJson(res, 200, { host: '', past: [], nowcast: [] }, 60);
+        const j = await r.json();
+        return sendJson(res, 200, {
+          source: 'RainViewer Global Radar',
+          host: j.host || 'https://tilecache.rainviewer.com',
+          past: (j.radar?.past || []).map((f) => ({ time: f.time, path: f.path })),
+          nowcast: (j.radar?.nowcast || []).map((f) => ({ time: f.time, path: f.path })),
+        }, 180);
+      } catch {
+        return sendJson(res, 200, { host: '', past: [], nowcast: [] }, 60);
+      }
+    }
+
+    if (type === 'quakes') {
+      const safeJ = (u) => fetch(u, { signal: AbortSignal.timeout(7000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const [usgsRaw, emscRaw] = await Promise.all([
+        safeJ('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson'),
+        safeJ('https://www.seismicportal.eu/fdsnws/event/1/query?format=json&limit=40'),
+      ]);
+      const usgs = (usgsRaw?.features || []).map((f) => ({
+        id: f.id,
+        lat: Number(f.geometry?.coordinates?.[1]),
+        lon: Number(f.geometry?.coordinates?.[0]),
+        depth: Number(f.geometry?.coordinates?.[2] || 0),
+        mag: Number(f.properties?.mag || 0),
+        place: f.properties?.place || 'Unknown region',
+        timeMs: Number(f.properties?.time || 0),
+        url: f.properties?.url || 'https://earthquake.usgs.gov',
+      }));
+      const emsc = (emscRaw?.features || []).map((f) => ({
+        id: f.id,
+        lat: Number(f.geometry?.coordinates?.[1]),
+        lon: Number(f.geometry?.coordinates?.[0]),
+        depth: Number(f.geometry?.coordinates?.[2] || 0),
+        mag: Number(f.properties?.mag || 0),
+        place: f.properties?.flynn_region || 'Seismic event',
+        timeMs: Date.parse(f.properties?.time || '') || 0,
+        url: 'https://www.emsc-csem.org',
+      }));
+      return sendJson(res, 200, { usgs, emsc }, 180);
+    }
+
+    if (type === 'buoys') {
+      try {
+        const r = await fetch('https://www.ndbc.noaa.gov/data/latest_obs/latest_obs.txt', { signal: AbortSignal.timeout(7500) });
+        if (!r.ok) return sendJson(res, 200, { buoys: [] }, 120);
+        const lines = (await r.text()).split(/\r?\n/);
+        const buoys = [];
+        for (let i = 2; i < lines.length; i++) {
+          const p = lines[i].trim().split(/\s+/);
+          if (p.length < 18) continue;
+          const lat = Number(p[1]), lon = Number(p[2]);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const num = (v) => (v === 'MM' || !Number.isFinite(Number(v)) ? null : Number(v));
+          buoys.push({ stn: p[0], lat, lon, windMs: num(p[9]), waveM: num(p[11]), pressHpa: num(p[15]), airTempC: num(p[17]), seaTempC: num(p[18]) });
+          if (buoys.length >= 260) break;
+        }
+        return sendJson(res, 200, { source: 'NOAA NDBC', count: buoys.length, buoys }, 300);
+      } catch {
+        return sendJson(res, 200, { source: 'NOAA NDBC', count: 0, buoys: [] }, 120);
+      }
+    }
+
+    if (type === 'markets') {
+      const syms = [
+        { sym: 'BZ=F', label: 'Brent Crude', unit: 'USD/bbl', cat: 'energy' },
+        { sym: 'NG=F', label: 'Natural Gas', unit: 'USD/MMBtu', cat: 'energy' },
+        { sym: 'GC=F', label: 'Gold Spot', unit: 'USD/oz', cat: 'commodity' },
+        { sym: 'ZW=F', label: 'Wheat Futures', unit: 'USc/bu', cat: 'agri' },
+        { sym: '^GSPC', label: 'S&P 500', unit: 'pts', cat: 'equity' },
+        { sym: '^FTSE', label: 'FTSE 100', unit: 'pts', cat: 'equity' },
+        { sym: '^N225', label: 'Nikkei 225', unit: 'pts', cat: 'equity' },
+        { sym: 'BTC-USD', label: 'Bitcoin', unit: 'USD', cat: 'crypto' },
+      ];
+      let yahooError = null;
+      let yahooRateLimited = false;
+      const quotes = await Promise.all(syms.map(async (item) => {
+        const resQ = await fetchJsonWithBackoff(
+          `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.sym)}?range=1mo&interval=1d`,
+          { providerKey: 'yahoo_finance', headers: { 'User-Agent': 'Mozilla/5.0' }, timeoutMs: 5500, retries: 1 },
+        );
+        if (!resQ.ok) {
+          yahooError = resQ.reason;
+          if (resQ.rateLimited) yahooRateLimited = true;
+          return null;
+        }
+        const res0 = resQ.data?.chart?.result?.[0];
+        const closes = (res0?.indicators?.quote?.[0]?.close || []).filter((x) => typeof x === 'number' && Number.isFinite(x));
+        const price = res0?.meta?.regularMarketPrice ?? closes.slice(-1)[0];
+        if (!Number.isFinite(price)) return null;
+        const prev = res0?.meta?.chartPreviousClose ?? closes[0] ?? price;
+        const chgPct = prev ? ((price - prev) / prev) * 100 : 0;
+        return { ...item, price: Number(price.toFixed(2)), chgPct: Number(chgPct.toFixed(2)), series: closes.slice(-22) };
+      }));
+      let fredBrent = [];
+      try {
+        const fr = await fetch('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DCOILBRENTEU', { signal: AbortSignal.timeout(5500) });
+        if (fr.ok) {
+          fredBrent = (await fr.text()).trim().split(/\r?\n/).slice(-12).map((l) => {
+            const [d, v] = l.split(',');
+            return { date: d, val: Number(v) };
+          }).filter((x) => Number.isFinite(x.val));
+        }
+      } catch {}
+      const validQuotes = quotes.filter(Boolean);
+      return sendJson(res, 200, {
+        source: 'Yahoo Finance & St. Louis FRED',
+        quotes: validQuotes,
+        fredBrent,
+        degraded: validQuotes.length === 0,
+        rateLimited: yahooRateLimited,
+        reason: validQuotes.length === 0 ? yahooError || 'Market quotes unavailable' : undefined,
+      }, validQuotes.length > 0 ? 300 : 60);
+    }
+
+    if (type === 'macro') {
+      const iso2 = String(q.country || '').replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 2);
+      if (iso2.length !== 2) {
+        return sendJson(res, 200, { iso2: null, degraded: true, reason: 'ISO-2 country code required for economic baseline lookup' }, 60);
+      }
+      const numCode = String(q.num || '').replace(/\D/g, '').slice(0, 4);
+      const comtradeReporter = iso2 === 'IN' || numCode === '356' ? '699' : (Number(numCode) ? String(Number(numCode)) : '');
+      const safeJ = (u, ms = 5500) => fetch(u, { signal: AbortSignal.timeout(ms) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const [wbPop, wbGdp, wbCpi, wbTrd, comt] = await Promise.all([
+        safeJ(`https://api.worldbank.org/v2/country/${iso2}/indicator/SP.POP.TOTL?format=json&mrv=3`),
+        safeJ(`https://api.worldbank.org/v2/country/${iso2}/indicator/NY.GDP.MKTP.CD?format=json&mrv=5`),
+        safeJ(`https://api.worldbank.org/v2/country/${iso2}/indicator/FP.CPI.TOTL.ZG?format=json&mrv=3`),
+        safeJ(`https://api.worldbank.org/v2/country/${iso2}/indicator/NE.TRD.GNFS.ZS?format=json&mrv=3`),
+        safeJ(`https://comtradeapi.un.org/public/v1/preview/C/A/HS?reporterCode=${comtradeReporter}&period=2023&cmdCode=TOTAL&partnerCode=0&motCode=0&customsCode=C00`, 5500),
+      ]);
+      const latestVal = (wb) => (wb?.[1] || []).find((x) => x.value != null);
+      const pop = latestVal(wbPop);
+      const gdp = latestVal(wbGdp);
+      const cpi = latestVal(wbCpi);
+      const trd = latestVal(wbTrd);
+      const flows = (comt?.data || []).filter((d) => d.partner2Code === 0 && d.primaryValue > 0);
+      const importsUsd = flows.find((d) => d.flowCode === 'M')?.primaryValue || 0;
+      const exportsUsd = flows.find((d) => d.flowCode === 'X')?.primaryValue || 0;
+      const gdpSeries = (wbGdp?.[1] || []).filter((x) => x.value != null).reverse().map((x) => ({ year: x.date, valB: Number((x.value / 1e9).toFixed(1)) }));
+      return sendJson(res, 200, {
+        iso2,
+        population: pop ? { year: pop.date, value: pop.value } : null,
+        gdp: gdp ? { year: gdp.date, usdB: Number((gdp.value / 1e9).toFixed(1)) } : null,
+        cpiPct: cpi ? { year: cpi.date, value: Number(cpi.value.toFixed(2)) } : null,
+        tradePctGdp: trd ? { year: trd.date, value: Number(trd.value.toFixed(1)) } : null,
+        gdpSeries,
+        comtrade: { period: '2023', records: flows.length, exportsUsdB: Number((exportsUsd / 1e9).toFixed(2)), importsUsdB: Number((importsUsd / 1e9).toFixed(2)) },
+      }, 1800);
+    }
+
+    if (type === 'ransomware') {
+      try {
+        const r = await fetch('https://api.ransomware.live/v2/recentvictims', { signal: AbortSignal.timeout(7000) });
+        const list = r.ok ? await r.json() : [];
+        return sendJson(res, 200, {
+          source: 'Ransomware.live',
+          incidents: (Array.isArray(list) ? list : []).slice(0, 30).map((x) => ({
+            victim: x.victim || x.post_title || 'Unnamed entity',
+            group: x.group_name || x.group || 'Unknown',
+            country: x.country || '',
+            activity: x.activity || 'Unspecified sector',
+            discovered: (x.discovered || '').slice(0, 10),
+          })),
+        }, 300);
+      } catch {
+        return sendJson(res, 200, { source: 'Ransomware.live', incidents: [] }, 120);
+      }
+    }
+
+    if (type === 'climate') {
+      const lat = Number(q.lat), lon = Number(q.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'lat/lon required' }, 0);
+      try {
+        const end = new Date(Date.now() - 86400000 * 2).toISOString().slice(0, 10);
+        const start = new Date(Date.now() - 86400000 * 32).toISOString().slice(0, 10);
+        const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${start}&end_date=${end}&daily=temperature_2m_mean,precipitation_sum&timezone=UTC`, { signal: AbortSignal.timeout(7000) });
+        if (!r.ok) return sendJson(res, 200, { mean30dC: null, anomalyC: null, precipSumMm: null }, 300);
+        const d = (await r.json()).daily || {};
+        const temps = (d.temperature_2m_mean || []).filter((v) => v != null);
+        const precip = (d.precipitation_sum || []).filter((v) => v != null);
+        const mean30 = temps.length ? temps.reduce((a, b) => a + b, 0) / temps.length : null;
+        const recent5 = temps.length >= 5 ? temps.slice(-5).reduce((a, b) => a + b, 0) / 5 : mean30;
+        return sendJson(res, 200, {
+          source: 'Open-Meteo ERA5 Reanalysis',
+          mean30dC: mean30 != null ? Number(mean30.toFixed(1)) : null,
+          anomalyC: (mean30 != null && recent5 != null) ? Number((recent5 - mean30).toFixed(1)) : null,
+          precipSumMm: precip.length ? Number(precip.reduce((a, b) => a + b, 0).toFixed(1)) : null,
+          seriesC: temps,
+        }, 1800);
+      } catch {
+        return sendJson(res, 200, { mean30dC: null, anomalyC: null, precipSumMm: null, seriesC: [] }, 300);
+      }
+    }
+
+    if (type === 'arxiv') {
+      try {
+        const query = encodeURIComponent(q.q || 'cat:cs.AI OR cat:physics.space-ph OR cat:eess.SY');
+        const r = await fetch(`https://export.arxiv.org/api/query?search_query=${query}&sortBy=submittedDate&sortOrder=descending&max_results=8`, { signal: AbortSignal.timeout(7000) });
+        if (!r.ok) return sendJson(res, 200, { papers: [] }, 300);
+        const xml = await r.text();
+        const papers = [];
+        for (const blk of xml.match(/<entry>[\s\S]*?<\/entry>/g) || []) {
+          const tag = (k) => (blk.match(new RegExp(`<${k}[^>]*>([\\s\\S]*?)<\\/${k}>`))?.[1] || '').replace(/\s+/g, ' ').trim();
+          const rawLink = tag('id');
+          const safeHttpsLink = rawLink ? rawLink.replace(/^http:\/\//i, 'https://') : '';
+          papers.push({ title: tag('title'), published: tag('published').slice(0, 10), link: safeHttpsLink, category: (blk.match(/term="([^"]+)"/)?.[1] || 'arXiv') });
+        }
+        return sendJson(res, 200, { source: 'arXiv Preprints', papers }, 600);
+      } catch {
+        return sendJson(res, 200, { source: 'arXiv Preprints', papers: [] }, 300);
+      }
+    }
+
+    if (type === 'nominatim') {
+      const qs = String(q.q || '').trim().slice(0, 140);
+      if (!qs) return sendJson(res, 200, { places: [] }, 60);
+      const runLookup = async (term) => {
+        const [nomR, phoR] = await Promise.all([
+          fetch(`https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=6&q=${encodeURIComponent(term)}`, {
+            headers: { 'User-Agent': 'ReticleOpenSituationalPlatform/2.0' },
+            signal: AbortSignal.timeout(4500),
+          }).catch(() => null),
+          fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&limit=6`, {
+            signal: AbortSignal.timeout(4500),
+          }).catch(() => null),
+        ]);
+        const anyOk = Boolean(nomR?.ok || phoR?.ok);
+        const places = [];
+        const nom = nomR?.ok ? await nomR.json().catch(() => []) : [];
+        for (const p of Array.isArray(nom) ? nom : []) {
+          places.push({
+            name: p.display_name,
+            lat: Number(p.lat),
+            lon: Number(p.lon),
+            type: p.type || 'osm',
+            countryCode: p.address?.country_code ? String(p.address.country_code).toUpperCase() : undefined,
+          });
+        }
+        const pho = phoR?.ok ? await phoR.json().catch(() => ({})) : {};
+        for (const f of pho.features || []) {
+          const coords = f.geometry?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const pr = f.properties || {};
+          const lbl = [pr.name, pr.street, pr.locality || pr.district, pr.city, pr.state, pr.country].filter(Boolean).join(', ');
+          if (lbl && !places.some((x) => Math.hypot(x.lat - coords[1], x.lon - coords[0]) < 0.002)) {
+            places.push({
+              name: lbl,
+              lat: Number(coords[1]),
+              lon: Number(coords[0]),
+              type: pr.osm_value || pr.type || 'poi',
+              countryCode: pr.countrycode ? String(pr.countrycode).toUpperCase() : undefined,
+            });
+          }
+        }
+        return { places, anyOk };
+      };
+      try {
+        let resObj = await runLookup(qs);
+        const words = qs.split(/\s+/);
+        if (!resObj.places.length && words.length > 3) {
+          resObj = await runLookup(words.slice(-3).join(' '));
+        }
+        return sendJson(res, 200, {
+          places: resObj.places.slice(0, 8),
+          degraded: !resObj.anyOk,
+          reason: !resObj.anyOk ? 'Place geocoding services timed out or unreachable' : undefined,
+        }, resObj.anyOk ? 600 : 30);
+      } catch {
+        return sendJson(res, 200, { places: [], degraded: true, reason: 'Place geocoding lookup failed' }, 30);
+      }
+    }
+
+    if (type === 'gdacs') {
+      try {
+        const r = await fetch('https://www.gdacs.org/gdacsapi/api/events/geteventlist/SEARCH?alertlevel=Orange;Red', {
+          headers: { 'User-Agent': 'ReticleOSINT/2.0' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!r.ok) return sendJson(res, 200, { events: [] }, 60);
+        const json = await r.json();
+        const events = (json.features || []).slice(0, 40).map((f) => ({
+          title: f.properties?.name || f.properties?.eventname || 'GDACS Alert',
+          level: f.properties?.alertlevel || 'Orange',
+          country: f.properties?.country || '',
+          type: f.properties?.eventtype || '',
+          fromDate: f.properties?.fromdate || null,
+          lat: f.geometry?.coordinates?.[1],
+          lon: f.geometry?.coordinates?.[0],
+        })).filter((e) => Number.isFinite(e.lat) && Number.isFinite(e.lon));
+        return sendJson(res, 200, { events }, 300);
+      } catch {
+        return sendJson(res, 200, { events: [] }, 60);
+      }
+    }
+
+    if (type === 'portwatch') {
+      const portId = String(q.portid || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      try {
+        const dbR = await fetch('https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/PortWatch_chokepoints_database/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson', {
+          signal: AbortSignal.timeout(5500),
+        });
+        const dbJson = dbR.ok ? await dbR.json() : { features: [] };
+        const chokepoints = (dbJson.features || []).map((f) => ({
+          portid: f.properties?.portid || '',
+          name: f.properties?.portname || f.properties?.fullname || 'Chokepoint',
+          country: f.properties?.country || '',
+          iso3: f.properties?.ISO3 || '',
+          continent: f.properties?.continent || '',
+          lat: Number(f.properties?.lat ?? f.geometry?.coordinates?.[1]),
+          lon: Number(f.properties?.lon ?? f.geometry?.coordinates?.[0]),
+        })).filter((c) => Number.isFinite(c.lat) && Number.isFinite(c.lon));
+
+        let series = [];
+        if (portId) {
+          const tsUrl = `https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query?where=${encodeURIComponent(`portid='${portId}'`)}&orderByFields=date%20DESC&resultRecordCount=45&outFields=date,n_total,n_cargo,n_tanker,capacity,portname&f=json`;
+          const tsR = await fetch(tsUrl, { signal: AbortSignal.timeout(5500) });
+          if (tsR.ok) {
+            const tsJson = await tsR.json();
+            series = (tsJson.features || []).map((f) => {
+              const a = f.attributes || {};
+              return {
+                date: a.date ? new Date(a.date).toISOString().slice(0, 10) : '',
+                nTotal: Number(a.n_total || 0),
+                nCargo: Number(a.n_cargo || 0),
+                nTanker: Number(a.n_tanker || 0),
+                capacity: Number(a.capacity || 0),
+              };
+            }).filter((x) => x.date).reverse();
+          }
+        }
+        return sendJson(res, 200, { source: 'IMF PortWatch', chokepoints, series }, 1800);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, reason: err.message, chokepoints: [], series: [] }, 60);
+      }
+    }
+
+    if (type === 'ais') {
+      try {
+        const fromMs = Date.now() - 180000;
+        const r = await fetch(`https://meri.digitraffic.fi/api/ais/v1/locations?from=${fromMs}`, { signal: AbortSignal.timeout(5500) });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, region: 'Baltic Sea', features: [] }, 60);
+        const j = await r.json();
+        return sendJson(res, 200, { region: 'Baltic Sea (Finland Digitraffic)', features: (j.features || []).slice(0, 220) }, 60);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, region: 'Baltic Sea', reason: err.message, features: [] }, 30);
+      }
+    }
+
+    if (type === 'fred_multi') {
+      const ids = ['DCOILBRENTEU', 'CPIAUCSL', 'FEDFUNDS', 'UNRATE'];
+      const results = await Promise.all(ids.map(async (id) => {
+        try {
+          const r = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${id}`, { signal: AbortSignal.timeout(5000) });
+          if (!r.ok) return { id, points: [] };
+          const pts = (await r.text()).trim().split(/\r?\n/).slice(-18).map((l) => {
+            const [d, v] = l.split(',');
+            return { date: d, val: Number(v) };
+          }).filter((x) => Number.isFinite(x.val));
+          return { id, points: pts };
+        } catch {
+          return { id, points: [] };
+        }
+      }));
+      return sendJson(res, 200, { source: 'St. Louis FRED CSV', series: results }, 3600);
+    }
+
+    if (type === 'ecb') {
+      try {
+        const r = await fetch('https://data-api.ecb.europa.eu/service/data/EXR/D.USD.EUR.SP00.A?lastNObservations=14&format=jsondata', {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, rates: [] }, 120);
+        const j = await r.json();
+        const obs = j?.dataSets?.[0]?.series?.['0:0:0:0:0']?.observations || {};
+        const dates = j?.structure?.dimensions?.observation?.[0]?.values || [];
+        const rates = Object.entries(obs).map(([k, v]) => ({
+          date: dates[Number(k)]?.id || '',
+          usdPerEur: Number(v?.[0]),
+        })).filter((x) => x.date && Number.isFinite(x.usdPerEur));
+        return sendJson(res, 200, { source: 'European Central Bank SDMX', rates }, 1800);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, reason: err.message, rates: [] }, 120);
+      }
+    }
+
+    if (type === 'asn') {
+      const target = String(q.target || q.ip || 'cloudflare.com').trim().slice(0, 120);
+      const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(target);
+      try {
+        const [aRec, mxRec] = await Promise.all([
+          isIp ? Promise.resolve(null) : fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(target)}&type=A`, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          isIp ? Promise.resolve(null) : fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(target)}&type=MX`, { headers: { Accept: 'application/dns-json' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        const ips = isIp ? [target] : (aRec?.Answer || []).map((x) => x.data).filter((d) => /^\d{1,3}\./.test(d));
+        const mxs = (mxRec?.Answer || []).map((x) => x.data);
+        let asnInfo = null;
+        if (ips[0]) {
+          const ripe = await fetch(`https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ips[0])}`, { signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          const asns = ripe?.data?.asns || [];
+          if (asns.length) {
+            const ov = await fetch(`https://stat.ripe.net/data/as-overview/data.json?resource=AS${asns[0]}`, { signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+            asnInfo = { asn: Number(asns[0]), org: ov?.data?.holder || `AS${asns[0]}`, prefix: ripe?.data?.prefix || '' };
+          }
+        }
+        return sendJson(res, 200, { target, ips, mxs, asnInfo }, 600);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, target, ips: [], mxs: [], asnInfo: null, reason: err.message }, 60);
+      }
+    }
+
+    if (type === 'bgp') {
+      const cc = String(q.country || 'US').replace(/[^a-zA-Z]/g, '').toUpperCase().slice(0, 2);
+      try {
+        const r = await fetch(`https://stat.ripe.net/data/country-routing-stats/data.json?resource=${cc}`, { signal: AbortSignal.timeout(5000) });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, country: cc, latest: null }, 120);
+        const j = await r.json();
+        return sendJson(res, 200, { country: cc, latest: j?.data?.stats?.slice(-1)?.[0] || null }, 900);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, country: cc, latest: null, reason: err.message }, 120);
+      }
+    }
+
+    if (type === 'stac') {
+      const lat = Number(q.lat), lon = Number(q.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return sendJson(res, 400, { error: 'lat/lon required' }, 0);
+      try {
+        const r = await fetch('https://earth-search.aws.element84.com/v1/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ collections: ['sentinel-2-l2a'], bbox: [lon - 0.15, lat - 0.15, lon + 0.15, lat + 0.15], limit: 6 }),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, features: [] }, 120);
+        const j = await r.json();
+        return sendJson(res, 200, { source: 'Element84 Sentinel-2 L2A STAC', features: j.features || [] }, 900);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, features: [], reason: err.message }, 120);
+      }
+    }
+
+    return sendJson(res, 400, { error: `Unknown intel type: ${type}` }, 0);
+  } catch (err) {
+    return sendJson(res, 502, { error: err.message, type }, 0);
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 100000) req.destroy();
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(raw || '{}')); } catch { resolve({}); }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+function envelope(sourceId, epistemicKind, freshness, data, extraMeta = {}) {
+  return {
+    ok: true,
+    data,
+    meta: {
+      sourceId,
+      epistemicKind,
+      freshness,
+      fetchedAt: new Date().toISOString(),
+      ...extraMeta,
+    },
+  };
+}
+
+export async function handleV1Api(req, res) {
+  setCors(res);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Provider-Key');
+  if (req.method === 'OPTIONS') { res.statusCode = 204; res.end(); return; }
+
+  const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+  const q = Object.fromEntries(urlObj.searchParams.entries());
+  const route = q.route || urlObj.pathname.replace(/^\/api\/v1\/?/, '').split('/')[0] || 'sources';
+
+  if (route === 'sources') {
+    return sendJson(res, 200, envelope('reticle_registry', 'official_report', 'live', {
+      sources: SOURCE_DEFINITIONS,
+      capabilities: {
+        postgresConfigured: false,
+        persistenceMode: 'client_indexeddb',
+        persistenceNote: 'Stateless API proxy. Cached feeds, saved briefs, and watchlist preferences are stored locally in browser IndexedDB.',
+        aiProviders: {
+          geminiEnv: Boolean(process.env.GEMINI_API_KEY),
+          groqEnv: Boolean(process.env.GROQ_API_KEY),
+          openrouterEnv: Boolean(process.env.OPENROUTER_API_KEY),
+          keylessRouter: 'pollinations',
+        },
+      },
+    }), 120);
+  }
+
+  if (route === 'investigations') {
+    return sendJson(res, 200, envelope('reticle_store', 'derived_calc', 'live', {
+      mode: 'client_indexeddb',
+      items: [],
+      note: 'Stateless web backend; saved investigations, analyst notes, and cached telemetry persist locally in browser IndexedDB.',
+    }), 30);
+  }
+
+  if (route === 'doh') {
+    const domain = String(q.domain || q.name || 'cloudflare.com').replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 120);
+    if (!domain || !domain.includes('.')) {
+      return sendJson(res, 400, { error: 'Valid domain required' }, 0);
+    }
+    const types = ['A', 'MX', 'TXT'];
+    const answers = {};
+    await Promise.all(
+      types.map(async (rr) => {
+        try {
+          const r = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${rr}`, {
+            headers: { Accept: 'application/dns-json' },
+            signal: AbortSignal.timeout(4500),
+          });
+          const j = r.ok ? await r.json() : { Answer: [] };
+          answers[rr] = (j.Answer || []).map((a) => ({ data: a.data, ttl: a.TTL, name: a.name }));
+        } catch {
+          answers[rr] = [];
+        }
+      }),
+    );
+    return sendJson(res, 200, envelope('net_infra_open', 'observation', 'live', { domain, records: answers }), 60);
+  }
+
+  if (route === 'brief' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    const headerKey = typeof req.headers['x-provider-key'] === 'string' ? req.headers['x-provider-key'].trim() : '';
+    const prompt = String(body.prompt || 'Synthesize an evidence-cited intelligence brief distinguishing observed facts from interpretation.').slice(0, 600);
+    const evidencePayload = body.evidence || body.context || [];
+    const evidenceText = JSON.stringify(evidencePayload).slice(0, 7500);
+    const sysPrompt =
+      `You are a factual global analyst inside RETICLE (Today UTC: ${new Date().toISOString().slice(0, 10)}). ONLY state claims directly supported by the provided Evidence JSON. Cite exact [E-#] tags inline, keep Direct observation, Official update, Reported by media, Model estimate, and Historical data strictly separate, never imply correlation equals causation, and explicitly note coverage gaps or Unavailable items. Start immediately with "### Observed Signals". Do NOT output reasoning steps, chain-of-thought, or scratchpad text. Keep under 210 words in 3 concise sections: Observed Signals, Cross-Domain Context, Limitations.`;
+    const userMsg = `Task: ${prompt}\n\nEvidence Records:\n${evidenceText}`;
+
+    const attempts = [];
+    const routes = [];
+    if (process.env.GEMINI_API_KEY) {
+      routes.push({ kind: 'gemini', name: 'gemini-2.5-flash', model: 'gemini-2.5-flash', key: process.env.GEMINI_API_KEY });
+    }
+    if (process.env.GROQ_API_KEY) {
+      routes.push({
+        kind: 'openai',
+        name: 'groq/llama-3.3-70b',
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        model: 'llama-3.3-70b-versatile',
+        key: process.env.GROQ_API_KEY,
+      });
+    }
+    if (process.env.OPENROUTER_API_KEY) {
+      routes.push({
+        kind: 'openai',
+        name: 'openrouter/llama-3.3-70b-free',
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
+        key: process.env.OPENROUTER_API_KEY,
+      });
+    }
+    if (headerKey) {
+      if (headerKey.startsWith('AIza')) {
+        routes.push({ kind: 'gemini', name: 'user-gemini', model: 'gemini-2.5-flash', key: headerKey });
+      } else {
+        const isGroq = headerKey.startsWith('gsk_');
+        routes.push({
+          kind: 'openai',
+          name: isGroq ? 'user-groq' : 'user-openrouter',
+          endpoint: isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions',
+          model: isGroq ? 'llama-3.3-70b-versatile' : 'meta-llama/llama-3.3-70b-instruct:free',
+          key: headerKey,
+        });
+      }
+    }
+    // Empirical Dec 2026 keyless OpenAI-compatible multi-model cascade (zero user API keys needed; shared free rate limits)
+    routes.push(
+      {
+        kind: 'openai',
+        name: 'pollinations/openai-fast',
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: 'openai-fast',
+        key: '',
+      },
+      {
+        kind: 'openai',
+        name: 'pollinations/gpt-oss-20b',
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: 'gpt-oss-20b',
+        key: '',
+      },
+      {
+        kind: 'openai',
+        name: 'pollinations/ovh-reasoning',
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: 'ovh-reasoning',
+        key: '',
+      },
+      {
+        kind: 'openai',
+        name: 'pollinations/openai',
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: 'openai',
+        key: '',
+      },
+    );
+
+    for (const rt of routes) {
+      try {
+        let text = '';
+        if (rt.kind === 'gemini') {
+          const r = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/${rt.model}:generateContent?key=${encodeURIComponent(rt.key)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: sysPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: userMsg }] }],
+                generationConfig: { temperature: 0.25, maxOutputTokens: 450 },
+              }),
+              signal: AbortSignal.timeout(8500),
+            },
+          );
+          if (!r.ok) {
+            attempts.push({ provider: rt.name, status: `http_${r.status}` });
+            continue;
+          }
+          const d = await r.json();
+          text = d?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+        } else {
+          const headers = { 'Content-Type': 'application/json' };
+          if (rt.key) headers.Authorization = `Bearer ${rt.key}`;
+          const r = await fetch(rt.endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              model: rt.model,
+              messages: [
+                { role: 'system', content: sysPrompt },
+                { role: 'user', content: userMsg },
+              ],
+              max_tokens: 450,
+              temperature: 0.25,
+            }),
+            signal: AbortSignal.timeout(8500),
+          });
+          if (!r.ok) {
+            attempts.push({ provider: rt.name, status: `http_${r.status}` });
+            continue;
+          }
+          const d = await r.json();
+          let rawText = d?.choices?.[0]?.message?.content?.trim() || '';
+          rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+          const secIdx = rawText.search(/(?:^|\n|\.)\s*###\s*(?:\d+\.\s*)?(?:Observed Signals|Executive Summary|Cross-Domain)/i);
+          if (secIdx >= 0 && !rawText.trimStart().startsWith('#')) {
+            rawText = rawText.slice(secIdx).replace(/^[\s.]+/, '').trim();
+          }
+          text = rawText;
+        }
+        if (text && text.length > 24) {
+          attempts.push({ provider: rt.name, status: 'ok' });
+          return sendJson(
+            res,
+            200,
+            envelope('reticle_brief', 'derived_calc', 'near_realtime', {
+              providerUsed: rt.name,
+              keyless: !rt.key,
+              attempts,
+              text,
+            }),
+            0,
+          );
+        }
+        attempts.push({ provider: rt.name, status: 'empty_response' });
+      } catch (err) {
+        attempts.push({ provider: rt.name, status: err?.name || 'error' });
+      }
+    }
+
+    return sendJson(res, 200, envelope('reticle_brief', 'derived_calc', 'near_realtime', {
+      providerUsed: 'deterministic_offline',
+      keyless: false,
+      attempts,
+      text: null,
+      reason: 'Remote AI routes unavailable or rate-limited; falling back to local WebGPU / deterministic evidence assembler.',
+    }, { degraded: true }), 0);
+  }
+
+  // Forward domain GET endpoints (/api/v1/portwatch -> type=portwatch, etc.) inside envelope
+  const mappedType = {
+    quakes: 'quakes',
+    firms: 'firms',
+    gdacs: 'gdacs',
+    eonet: 'eonet',
+    gdelt: 'gdelt',
+    portwatch: 'portwatch',
+    ais: 'ais',
+    buoys: 'buoys',
+    markets: 'markets',
+    macro: 'macro',
+    fred: 'fred_multi',
+    ecb: 'ecb',
+    spacewx: 'spacewx',
+    satellites: 'satellites',
+    launches: 'launches',
+    adsb: 'adsb',
+    metar: 'metar',
+    stac: 'stac',
+    ioda: 'ioda',
+    bgp: 'bgp',
+    peering: 'peering',
+    cables: 'cables',
+    cablegeo: 'cablegeo',
+    kev: 'kev',
+    c2: 'c2',
+    ransomware: 'ransomware',
+    arxiv: 'arxiv',
+    asn: 'asn',
+    fx: 'fx',
+    weather: 'weather',
+    climate: 'climate',
+    rainviewer: 'rainviewer',
+    nominatim: 'nominatim',
+    news: 'news',
+    overpass: 'overpass',
+    elev: 'elev',
+    sgcams: 'sgcams',
+  }[route];
+
+  if (mappedType) {
+    const qs = new URLSearchParams({ ...q, type: mappedType }).toString();
+    req.url = `/api/intel?${qs}`;
+    return handleIntelProxy(req, res);
+  }
+
+  return sendJson(res, 404, { error: `Unknown v1 endpoint: ${route}` }, 0);
+}

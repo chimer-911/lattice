@@ -1,0 +1,15 @@
+services:
+  postgis:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: reticle
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reticle_dev}
+      POSTGRES_DB: reticle
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - reticle_pgdata:/var/lib/postgresql/data
+
+volumes:
+  reticle_pgdata:
