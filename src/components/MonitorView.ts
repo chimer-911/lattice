@@ -1,5 +1,13 @@
 import { escapeHtml } from '../core/format';
 import { summarizeActiveWatches } from '../services/monitorService';
+import {
+  buildVideoWatchEvidenceJson,
+  loadVideoIncidents,
+  loadWatchedVideoFeeds,
+  saveWatchedVideoFeeds,
+  sweepWatchedVideoFeeds,
+  type WatchedVideoFeed,
+} from '../services/videoWatchlistService';
 import type { CanonicalEvent, CountryMeta, WatchRule } from '../types/domain';
 
 const WATCH_STORAGE_KEY = 'lattice_watch_rules';
@@ -39,16 +47,22 @@ export class MonitorWorkspace {
   }
 
   getAlertCount(events: CanonicalEvent[]): number {
-    return summarizeActiveWatches(this.rules, events, []).deduplicatedMatches.length;
+    return summarizeActiveWatches(this.rules, events, []).deduplicatedMatches.length + loadVideoIncidents().length;
   }
+
+  private sweepingVideos = false;
+  private videoActionNote = '';
 
   renderInto(
     container: HTMLElement,
     metaRecord: Record<string, CountryMeta>,
     events: CanonicalEvent[],
     onInspectEvent: (ev: CanonicalEvent) => void,
+    onInspectWatchedFeed?: (feed: WatchedVideoFeed) => void,
   ): void {
     const summary = summarizeActiveWatches(this.rules, events, []);
+    const watchedFeeds = loadWatchedVideoFeeds();
+    const videoIncidents = loadVideoIncidents();
     const allCountries = Object.values(metaRecord)
       .filter((m) => m.name)
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -137,6 +151,84 @@ export class MonitorWorkspace {
                 .join('')
             : `<div class="cmd-empty">No loaded records currently exceed active watch thresholds.</div>`
         }
+
+        <div style="margin-top:20px;border-top:1px solid var(--border-subtle);padding-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+            <div>
+              <div class="flat-label" style="margin:0;">Stage 6 Watchlist Live Video Streams (${watchedFeeds.length})</div>
+              <div style="font-size:11.5px;color:var(--text-muted);">Tracks motion spikes, contrast drops, stream availability &amp; regional hazards (&le;250km).</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="util-btn active" id="btnSweepWatchedVideos" ${!watchedFeeds.length || this.sweepingVideos ? 'disabled' : ''}>
+                ${this.sweepingVideos ? 'Verifying feeds...' : 'Verify Pinned Feeds'}
+              </button>
+              <button type="button" class="util-btn" id="btnExportVideoWatch" ${!watchedFeeds.length && !videoIncidents.length ? 'disabled' : ''}>
+                Export Watch JSON
+              </button>
+            </div>
+          </div>
+          ${this.videoActionNote ? `<div style="font-size:11.5px;color:var(--neon-cyan);margin-bottom:8px;">${escapeHtml(this.videoActionNote)}</div>` : ''}
+          ${
+            watchedFeeds.length
+              ? `<div class="env-table-box" style="margin-bottom:12px;">
+                  <table class="sources-table">
+                    <thead>
+                      <tr>
+                        <th>Pinned Live Feed</th>
+                        <th>Policy</th>
+                        <th>Manifest Health</th>
+                        <th>Thresholds</th>
+                        <th>Controls</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${watchedFeeds
+                        .map(
+                          (f) => `
+                            <tr>
+                              <td>
+                                <div style="font-weight:500;color:var(--text-primary);">${escapeHtml(f.label)}</div>
+                                <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(f.countryName)} &middot; ${escapeHtml(f.operator)}</div>
+                              </td>
+                              <td><span class="epistemic-pill">${f.authorizedAnalysis ? 'AI Authorized' : 'Display Only'}</span></td>
+                              <td class="mono-meta tabular">${escapeHtml(f.lastHealth || 'UNPROBED')}${f.lastLatencyMs ? ` (${f.lastLatencyMs}ms)` : ''}</td>
+                              <td class="mono-meta tabular">Motion &ge;${f.motionThresholdPct}% &middot; &sigma;&le;${f.minContrastStd}</td>
+                              <td>
+                                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                                  <button type="button" class="util-btn" data-wv-open="${escapeHtml(f.sourceId)}">Inspect</button>
+                                  <button type="button" class="util-btn" data-wv-toggle="${escapeHtml(f.sourceId)}">${f.paused ? 'Resume' : 'Mute'}</button>
+                                  <button type="button" class="util-btn" data-wv-del="${escapeHtml(f.sourceId)}">Remove</button>
+                                </div>
+                              </td>
+                            </tr>`,
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>`
+              : `<div class="cmd-empty" style="margin-bottom:12px;">No live video feeds pinned yet. Open any HLS feed on the globe and click <strong>Watch Feed</strong>.</div>`
+          }
+
+          <div class="flat-label">Detected Video &amp; Hazard Incidents (${videoIncidents.length})</div>
+          ${
+            videoIncidents.length
+              ? videoIncidents
+                  .slice(0, 15)
+                  .map(
+                    (inc) => `
+                      <div class="ev-card" style="margin-bottom:6px;border-left:2px solid ${inc.kind === 'motion_spike' ? 'var(--neon-cyan)' : inc.kind === 'stream_outage' ? 'var(--tone-alert)' : 'var(--tone-amber)'};">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;">
+                          <span class="epistemic-pill">${escapeHtml(inc.kind.replace(/_/g, ' ').toUpperCase())}</span>
+                          <span class="tabular" style="font-size:11px;color:var(--text-muted);">${escapeHtml(inc.observedAt.replace('T', ' ').slice(0, 19))} UTC</span>
+                        </div>
+                        <div style="font-weight:500;color:var(--text-primary);font-size:12.5px;">${escapeHtml(inc.title)}</div>
+                        <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">${escapeHtml(inc.detail)}</div>
+                      </div>`,
+                  )
+                  .join('')
+              : `<div class="cmd-empty">No video motion spikes, contrast drops, or stream outages detected yet.</div>`
+          }
+        </div>
       </div>
     `;
 
@@ -159,7 +251,7 @@ export class MonitorWorkspace {
         lastEvaluatedAt: null,
       });
       this.persist();
-      this.renderInto(container, metaRecord, events, onInspectEvent);
+      this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
     });
 
     container.querySelectorAll<HTMLElement>('[data-mon-toggle]').forEach((btn) => {
@@ -167,7 +259,7 @@ export class MonitorWorkspace {
         const id = btn.getAttribute('data-mon-toggle');
         this.rules = this.rules.map((r) => (r.id === id ? { ...r, paused: !r.paused } : r));
         this.persist();
-        this.renderInto(container, metaRecord, events, onInspectEvent);
+        this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
       });
     });
 
@@ -176,7 +268,7 @@ export class MonitorWorkspace {
         const id = btn.getAttribute('data-mon-del');
         this.rules = this.rules.filter((r) => r.id !== id);
         this.persist();
-        this.renderInto(container, metaRecord, events, onInspectEvent);
+        this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
       });
     });
 
@@ -185,6 +277,53 @@ export class MonitorWorkspace {
         const idx = Number(btn.getAttribute('data-mon-jump'));
         const ev = summary.deduplicatedMatches[idx]?.event;
         if (ev) onInspectEvent(ev);
+      });
+    });
+
+    container.querySelector('#btnSweepWatchedVideos')?.addEventListener('click', async () => {
+      this.sweepingVideos = true;
+      this.videoActionNote = '';
+      this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
+      const res = await sweepWatchedVideoFeeds(events);
+      this.sweepingVideos = false;
+      this.videoActionNote = `Verified ${res.feeds.filter((f) => !f.paused).length} pinned feed(s); ${res.incidents.length} total watch incident(s) logged.`;
+      this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
+    });
+
+    container.querySelector('#btnExportVideoWatch')?.addEventListener('click', async () => {
+      const jsonStr = buildVideoWatchEvidenceJson();
+      try {
+        await navigator.clipboard.writeText(jsonStr);
+        this.videoActionNote = 'Exported Watchlist evidence JSON to clipboard.';
+      } catch {
+        this.videoActionNote = `Prepared Watchlist JSON (${jsonStr.length} bytes).`;
+      }
+      this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-wv-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-wv-open');
+        const found = loadWatchedVideoFeeds().find((f) => f.sourceId === sid);
+        if (found) onInspectWatchedFeed?.(found);
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-wv-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-wv-toggle');
+        const next = loadWatchedVideoFeeds().map((f) => (f.sourceId === sid ? { ...f, paused: !f.paused } : f));
+        saveWatchedVideoFeeds(next);
+        this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
+      });
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-wv-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sid = btn.getAttribute('data-wv-del');
+        const next = loadWatchedVideoFeeds().filter((f) => f.sourceId !== sid);
+        saveWatchedVideoFeeds(next);
+        this.renderInto(container, metaRecord, events, onInspectEvent, onInspectWatchedFeed);
       });
     });
   }

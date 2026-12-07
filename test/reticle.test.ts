@@ -1677,6 +1677,83 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(handlersJs).toContain('lattice-evidence-synthesizer');
     expect(handlersJs).not.toContain('Remote AI routes unavailable or rate-limited; falling back');
   });
+
+  it('Live Video Intelligence Stage 6: evaluates watched feed motion, visibility, outage & nearby hazards cleanly', async () => {
+    const { evaluateWatchedVideoConditions } = await import('../src/services/videoWatchlistService');
+
+    const baseFeed = {
+      sourceId: 'no-test',
+      label: 'E39 Kristiansand',
+      countryIso2: 'NO',
+      countryName: 'Norway',
+      lat: 58.14,
+      lon: 7.94,
+      operator: 'Statens vegvesen',
+      category: 'Road/Traffic',
+      streamUrl: 'https://kamera.vegvesen.no/public/1029002_1/manifest.m3u8',
+      authorizedAnalysis: true,
+      motionThresholdPct: 8,
+      minContrastStd: 18,
+      paused: false,
+      pinnedAt: '2026-12-07T00:00:00Z',
+    };
+
+    const hits = evaluateWatchedVideoConditions({
+      feed: baseFeed,
+      pixelMetrics: {
+        meanLuma: 60,
+        contrastStd: 14,
+        lightRegime: 'Twilight / Overcast',
+        visibilityAssessment: 'Low contrast',
+        motionDeltaPct: 12.4,
+        motionActivityLabel: 'High motion / active scene',
+      },
+      probeHealth: 'OFFLINE',
+      events: [
+        {
+          id: 'ev-near',
+          title: 'M4.8 North Sea Quake',
+          category: 'seismic',
+          status: 'ongoing',
+          confidence: 'high',
+          severity: 55,
+          lat: 58.2,
+          lon: 8.1,
+          radiusKm: 40,
+          regionLabel: 'Southern Norway',
+          firstObservedAt: '2026-12-07T18:00:00Z',
+          lastUpdatedAt: '2026-12-07T18:00:00Z',
+          sourceIds: ['USGS'],
+          epistemicKind: 'observation',
+          freshness: 'near_realtime',
+          evidenceIds: ['E-1'],
+          uncertainties: [],
+          metrics: { mag: 4.8 },
+        },
+      ],
+      nowIso: '2026-12-07T18:05:00Z',
+    });
+
+    const kinds = new Set(hits.map((h) => h.kind));
+    expect(kinds.has('motion_spike')).toBe(true);
+    expect(kinds.has('low_visibility')).toBe(true);
+    expect(kinds.has('stream_outage')).toBe(true);
+    expect(kinds.has('regional_hazard')).toBe(true);
+
+    const pausedHits = evaluateWatchedVideoConditions({
+      feed: { ...baseFeed, paused: true },
+      pixelMetrics: null,
+      events: [],
+      probeHealth: 'OFFLINE',
+    });
+    expect(pausedHits).toEqual([]);
+
+    const monTs = fs.readFileSync(path.join(ROOT, 'src/components/MonitorView.ts'), 'utf8');
+    const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    expect(monTs).toContain('btnSweepWatchedVideos');
+    expect(monTs).toContain('Stage 6 Watchlist Live Video Streams');
+    expect(inspTs).toContain('btnWatchHlsFeed');
+  });
 });
 
 void haversineKm;

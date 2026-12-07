@@ -6,6 +6,7 @@ import type { PropagatedSatellite } from '../core/orbital';
 import { buildCameraCoverageMessage, formatCameraMediaSrc } from '../services/camerasService';
 import { isFeedProcessingAuthorized, type LiveVideoIntelligenceResult } from '../services/videoIntelligenceService';
 import type { LiveManifestProbeResult } from '../services/videoRegistryService';
+import { isCameraWatched } from '../services/videoWatchlistService';
 import type { InspectorSectionId } from '../shell/LatticeShell';
 import type {
   CanonicalEvent,
@@ -542,11 +543,16 @@ export function renderEntityInspectorTab(
         : 'var(--neon-cyan)';
       return wrapWithRecon(`
         <div class="flat-section">
-          <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>Stage 4 Live Adaptive Video (HLS)</span>
-            <button type="button" class="util-btn" id="btnVerifyHlsHealth" ${probe?.loading ? 'disabled' : ''} style="height:22px;padding:0 9px;font-size:11px;">
-              ${probe?.loading ? 'Probing...' : 'Verify Manifest Health'}
-            </button>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button type="button" class="util-btn ${isCameraWatched(cam.id) ? 'active' : ''}" id="btnWatchHlsFeed" style="height:22px;padding:0 8px;font-size:11px;">
+                ${isCameraWatched(cam.id) ? 'Watching' : 'Watch Feed'}
+              </button>
+              <button type="button" class="util-btn" id="btnVerifyHlsHealth" ${probe?.loading ? 'disabled' : ''} style="height:22px;padding:0 9px;font-size:11px;">
+                ${probe?.loading ? 'Probing...' : 'Verify Health'}
+              </button>
+            </div>
           </div>
           <div id="latticeHlsStage" data-hls-id="${escapeHtml(cam.id)}"></div>
           <div class="cam-frame-box" id="hlsProbeMetaBox" style="margin-top:8px;padding:10px 12px;border-left:2px solid ${healthColor};">

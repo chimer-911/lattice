@@ -39,6 +39,13 @@ import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasS
 import { queryLatticeAiBrief } from './services/aiClientService';
 import { analyzeAuthorizedLiveFeed, isFeedProcessingAuthorized } from './services/videoIntelligenceService';
 import { loadLiveVideoRegistry, verifyLiveStreamManifest } from './services/videoRegistryService';
+import {
+  appendDeduplicatedIncidents,
+  evaluateWatchedVideoConditions,
+  isCameraWatched,
+  loadWatchedVideoFeeds,
+  toggleWatchedCamera,
+} from './services/videoWatchlistService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
 import type { LatticePerspectiveId } from './core/entities';
 import {
@@ -195,10 +202,46 @@ export async function bootLattice(): Promise<void> {
         if (freshOverlay) compareWs.renderInto(freshOverlay, metaRecord, citiesList, powerData?.byCountryFuel, cmpOpts);
       }
     } else if (env === 'monitor') {
-      monitorWs.renderInto(overlay, metaRecord, feedCache.allEvents, (ev) => {
-        shell.setState({ environment: 'explore' });
-        selectEntity({ kind: 'event', event: ev });
-      });
+      monitorWs.renderInto(
+        overlay,
+        metaRecord,
+        feedCache.allEvents,
+        (ev) => {
+          shell.setState({ environment: 'explore' });
+          selectEntity({ kind: 'event', event: ev });
+        },
+        (feed) => {
+          const matchSrc = feedCache.liveVideoSources.find((s) => s.sourceId === feed.sourceId);
+          shell.setState({ environment: 'explore', perspective: 'public_cameras', mobilePane: 'map' });
+          if (matchSrc) {
+            selectEntity({ kind: 'camera', camera: liveSourceToCameraRecord(matchSrc) });
+          } else {
+            selectEntity({
+              kind: 'camera',
+              camera: {
+                id: feed.sourceId,
+                label: feed.label,
+                region: feed.countryName,
+                countryIso2: feed.countryIso2,
+                countryName: feed.countryName,
+                lat: feed.lat,
+                lon: feed.lon,
+                category: feed.category as 'Road/Traffic',
+                purposeNote: `${feed.label} (${feed.countryName})`,
+                operator: feed.operator,
+                officialSourceUrl: '',
+                licenseTerms: feed.authorizedAnalysis ? 'Open Government / Public Feed' : 'Public Civic Broadcast',
+                accessMethod: 'direct_https',
+                format: 'hls',
+                streamUrl: feed.streamUrl,
+                corsPlayable: true,
+                status: 'verified_working',
+                lastCheckedAt: feed.lastCheckedAt || new Date().toISOString(),
+              },
+            });
+          }
+        },
+      );
     } else if (env === 'saved') {
       savedWs.renderInto(overlay, (item) => {
         shell.setState({
@@ -437,6 +480,17 @@ export async function bootLattice(): Promise<void> {
       renderCurrentInspector('evidence');
     });
 
+    body.querySelector('#btnWatchHlsFeed')?.addEventListener('click', () => {
+      if (selectedEntity?.kind !== 'camera' || selectedEntity.camera.format !== 'hls') return;
+      const res = toggleWatchedCamera(selectedEntity.camera);
+      const btn = body.querySelector<HTMLButtonElement>('#btnWatchHlsFeed');
+      if (btn) {
+        btn.classList.toggle('active', res.watched);
+        btn.textContent = res.watched ? 'Watching' : 'Watch Feed';
+      }
+      updateHudAndBadges();
+    });
+
     body.querySelector('#btnVerifyHlsHealth')?.addEventListener('click', async () => {
       if (selectedEntity?.kind !== 'camera' || selectedEntity.camera.format !== 'hls') return;
       const targetEntity = selectedEntity;
@@ -473,6 +527,20 @@ export async function bootLattice(): Promise<void> {
         question: customQuestion,
       });
       if (selectedEntity !== targetEntity) return;
+      if (isCameraWatched(cam.id)) {
+        const watchedEntry = loadWatchedVideoFeeds().find((f) => f.sourceId === cam.id);
+        if (watchedEntry) {
+          const foundInc = evaluateWatchedVideoConditions({
+            feed: watchedEntry,
+            pixelMetrics: res.pixelMetrics,
+            events: feedCache.allEvents,
+          });
+          if (foundInc.length) {
+            appendDeduplicatedIncidents(foundInc);
+            updateHudAndBadges();
+          }
+        }
+      }
       liveTelemetry = {
         ...(liveTelemetry || {}),
         videoIntel: { streamId: cam.id, loading: false, result: res },
