@@ -35,6 +35,11 @@ interface InvestigateCacheState {
   elevLabel: string;
   elevDistKm: number;
   elevBusy: boolean;
+  aiPrompt: string;
+  aiBusy: boolean;
+  aiProvider: string;
+  aiAnswer: string;
+  aiModelsOnline: string;
 }
 
 export class InvestigateWorkspace {
@@ -52,6 +57,11 @@ export class InvestigateWorkspace {
     elevLabel: '',
     elevDistKm: 0,
     elevBusy: false,
+    aiPrompt: 'Summarize current solar weather, commodities benchmarks, and transport conditions strictly from active telemetry.',
+    aiBusy: false,
+    aiProvider: '',
+    aiAnswer: '',
+    aiModelsOnline: 'Gemma-4 31B Vision · GPT-6 Luna · GPT-OSS 120B (Keyless Router)',
   };
   private loadedOnce = false;
 
@@ -230,6 +240,28 @@ export class InvestigateWorkspace {
           </div>
         </div>
 
+        <div class="env-table-box" style="padding:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <div class="flat-label" style="margin:0;">External Keyless AI Synthesis Engine (Smart Failover)</div>
+            <span class="epistemic-pill">${escapeHtml(s.aiModelsOnline)}</span>
+          </div>
+          <form id="invAiForm" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="invAiPrompt" class="sources-input" style="flex:1 1 280px;" value="${escapeHtml(s.aiPrompt)}" aria-label="Ask external AI models about loaded telemetry" />
+            <button type="submit" class="util-btn active">${s.aiBusy ? 'Routing model...' : 'Ask External AI'}</button>
+          </form>
+          ${
+            s.aiAnswer
+              ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
+                  <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">EXTERNAL MODEL OUTPUT</strong>
+                    <span class="epistemic-pill">${escapeHtml(s.aiProvider)}</span>
+                  </div>
+                  <div style="white-space:pre-wrap;font-size:12px;color:var(--text-primary);">${escapeHtml(s.aiAnswer)}</div>
+                </div>`
+              : `<p style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);">Routes queries autonomously across active keyless Dec 2026 LLM endpoints (llm7.io Gemma-4/GPT-OSS &amp; Pollinations GPT-6 Luna) without API keys.</p>`
+          }
+        </div>
+
         <div class="env-table-box">
           <div class="flat-label" style="padding:10px 12px 6px;">Live global hub aviation weather (NOAA METAR)</div>
           <table class="env-table">
@@ -353,6 +385,40 @@ export class InvestigateWorkspace {
         (p1[0] + p2[0]) / 2,
         (p1[1] + p2[1]) / 2,
       );
+    });
+
+    container.querySelector('#invAiForm')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const prompt = container.querySelector<HTMLInputElement>('#invAiPrompt')?.value.trim() || this.state.aiPrompt;
+      this.state.aiPrompt = prompt;
+      this.state.aiBusy = true;
+      rerender();
+      try {
+        const evidence = [
+          { id: 'E-1', source: 'NOAA SWPC', kp: s.kp ?? 'Unavailable', solarWindKmS: s.solarWind ?? 'Unavailable' },
+          { id: 'E-2', source: 'Delayed Benchmarks', quotes: s.quotes.slice(0, 4), eurUsd: s.eurUsd ?? 'Unavailable' },
+          { id: 'E-3', source: 'NOAA METAR', metars: s.metars.slice(0, 5).map((m) => ({ icao: m.icaoId, temp: m.temp, wind: m.wspd })) },
+        ];
+        const r = await fetch('/api/v1/brief', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt, evidence }),
+        });
+        const j = (await r.json()) as {
+          providerUsed?: string;
+          text?: string;
+          reason?: string;
+          data?: { providerUsed?: string; text?: string; reason?: string };
+        };
+        const payload = j.data || j;
+        this.state.aiProvider = payload.providerUsed || 'deterministic_offline';
+        this.state.aiAnswer = payload.text || payload.reason || 'Remote models busy; retry in a moment.';
+      } catch {
+        this.state.aiProvider = 'error';
+        this.state.aiAnswer = 'Request failed to reach /api/v1/brief.';
+      }
+      this.state.aiBusy = false;
+      rerender();
     });
 
     const HUB_COORDS: Record<string, [number, number]> = {

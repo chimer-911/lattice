@@ -1,5 +1,6 @@
 import { escapeHtml, formatTabularNum } from '../core/format';
 import { haversineKm, type DecodedCountry } from '../core/geo';
+import { getCountryLiveVideoCoverage, NO_LIVE_VIDEO_MESSAGE, type LiveVideoSource } from '../core/liveVideo';
 import type { NormalizedAirTrack } from '../core/mobility';
 import type { PropagatedSatellite } from '../core/orbital';
 import { buildCameraCoverageMessage, formatCameraMediaSrc } from '../services/camerasService';
@@ -62,6 +63,12 @@ export interface EntityContextData {
     nTanker?: number;
   };
   liveTelemetry?: LiveLocationTelemetry;
+  liveVideoSources?: LiveVideoSource[];
+  aiBrief?: {
+    loading?: boolean;
+    providerUsed?: string;
+    text?: string;
+  };
 }
 
 export type RelatedJumpTarget =
@@ -376,9 +383,21 @@ export function renderEntityInspectorTab(
           Static asset registries (WRI, Natural Earth) do not imply live operational status. Media or regional telemetry outside covered networks is explicitly omitted.
         </p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="util-btn" id="btnRunAiBrief">${ctx.aiBrief?.loading ? 'Synthesizing...' : 'Explain with AI Engine'}</button>
           <button type="button" class="util-btn" id="btnCopyBriefMd">Copy Markdown Brief</button>
           <button type="button" class="util-btn" id="btnSaveEntityView">Save Investigation</button>
         </div>
+        ${
+          ctx.aiBrief?.text
+            ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">AI INTERPRETATION</strong>
+                  <span class="epistemic-pill">${escapeHtml(ctx.aiBrief.providerUsed || 'keyless')}</span>
+                </div>
+                <div style="white-space:pre-wrap;font-size:12px;color:var(--text-primary);">${escapeHtml(ctx.aiBrief.text)}</div>
+              </div>`
+            : ''
+        }
         <div id="inspectorActionMsg" style="margin-top:6px;font-size:11.5px;color:var(--tone-observed);"></div>
       </div>
     `;
@@ -404,8 +423,14 @@ export function renderEntityInspectorTab(
           .join(' · ')
       : 'Data not available';
     const asyncD = ctx.asyncCountryDetail;
-    const camsInCountry = ctx.allCameras.filter((c) => c.countryIso2 === m?.iso2).length;
-    const camMsg = m && camsInCountry === 0 ? buildCameraCoverageMessage(m.iso2, m.name).title : `${camsInCountry} audited feeds`;
+    const hlsCov = m && ctx.liveVideoSources ? getCountryLiveVideoCoverage(m.iso2, m.name, ctx.liveVideoSources) : null;
+    const camMsg = hlsCov
+      ? hlsCov.hasCoverage
+        ? `${hlsCov.count} verified HLS live streams`
+        : NO_LIVE_VIDEO_MESSAGE
+      : m
+        ? buildCameraCoverageMessage(m.iso2, m.name).title
+        : NO_LIVE_VIDEO_MESSAGE;
 
     return wrapWithRecon(`
         <div class="flat-section">
@@ -447,7 +472,33 @@ export function renderEntityInspectorTab(
 
   if (ent.kind === 'camera') {
     const cam = ent.camera;
+    const isHls = cam.format === 'hls';
     const mediaUrl = formatCameraMediaSrc(cam);
+    if (isHls) {
+      return wrapWithRecon(`
+        <div class="flat-section">
+          <div class="flat-label">Stage 1 Verified Live Video Feed (HLS)</div>
+          <div class="cam-frame-box" style="padding:14px 12px;border-left:2px solid var(--neon-cyan);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <span class="epistemic-pill">PROTOCOL: HLS (.M3U8)</span>
+              <span class="epistemic-pill" style="color:var(--tone-media);">HEALTH: UNAVAILABLE (STAGE 4 PLAYER)</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
+              Authorized continuous live video source registered for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is disabled. Interactive HLS adaptive player activates in Stage 4.
+            </div>
+          </div>
+          <table class="kv-table">
+            <tbody>
+              <tr><td>Provider</td><td>${escapeHtml(cam.operator)}</td></tr>
+              <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
+              <tr><td>License &amp; terms</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
+              <tr><td>Last probe audit</td><td class="tabular">${escapeHtml((cam.lastCheckedAt || 'Unknown').replace('T', ' ').slice(0, 16))} UTC</td></tr>
+              <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
+            </tbody>
+          </table>
+        </div>
+      `);
+    }
     const kindNote = cam.format === 'jpg' ? 'Periodically refreshed public image (not live video)' : 'Public camera endpoint';
     return wrapWithRecon(`
         <div class="flat-section">

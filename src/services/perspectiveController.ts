@@ -11,11 +11,14 @@ import {
 } from '../data/gateway';
 import type { GlobeWorkspace } from '../map/GlobeWorkspace';
 import { assessGeomagneticScale } from './spaceService';
-import type { CanonicalEvent, VerifiedCameraRecord } from '../types/domain';
+import { loadLiveVideoRegistry } from './videoRegistryService';
+import type { LiveVideoSource } from '../core/liveVideo';
+import type { CanonicalEvent, CountryMeta, VerifiedCameraRecord } from '../types/domain';
 
 export interface PerspectiveFeedCache {
   allEvents: CanonicalEvent[];
   cameras: VerifiedCameraRecord[];
+  liveVideoSources: LiveVideoSource[];
   buoys: Array<{ stn: string; lat: number; lon: number; waveM: number | null; seaTempC: number | null }>;
   ais: Array<{ mmsi?: number; geometry?: { coordinates: [number, number] }; properties?: { sog?: number } }>;
   flights: NormalizedAirTrack[];
@@ -188,8 +191,10 @@ export function formatLiveHudNote(perspId: LatticePerspectiveId, cache: Perspect
     return `${cCount} subsea segments${cache.kevCount !== null ? ` · ${cache.kevCount} CISA KEV recent` : ''}`;
   }
   if (perspId === 'public_cameras') {
-    const okCount = cache.cameras.filter((c) => c.status === 'verified_working').length;
-    return `${okCount}/${cache.cameras.length} agency snapshots reachable`;
+    const hlsCount = cache.liveVideoSources.length;
+    return hlsCount
+      ? `${hlsCount} verified HLS live video sources · Static JPGs excluded`
+      : 'Loading verified Stage 1 HLS registry...';
   }
   if (perspId === 'climate_hazards' && cache.rainFrames.length) {
     const t = new Date(cache.rainFrames[cache.rainFrameIdx].time * 1000).toISOString().slice(11, 16);
@@ -204,6 +209,7 @@ export async function activatePerspectiveFeeds(
   cache: PerspectiveFeedCache,
   onEventsUpdated: () => void,
   onCamerasLoaded: (cams: VerifiedCameraRecord[]) => void,
+  metaByIso2: Record<string, CountryMeta> = {},
 ): Promise<string> {
   globe?.updateState({
     layers: {
@@ -277,13 +283,31 @@ export async function activatePerspectiveFeeds(
   if (perspId === 'public_cameras' && !cache.loadedCameras) {
     cache.loadedCameras = true;
     try {
-      const res = await fetch('/data/cameras_verified.json', { cache: 'default' });
-      if (res.ok) {
-        const json = (await res.json()) as { cameras?: VerifiedCameraRecord[] };
-        cache.cameras = json.cameras || [];
-        globe?.updateState({ data: { cameras: cache.cameras } });
-        onCamerasLoaded(cache.cameras);
-      }
+      const hlsSources = await loadLiveVideoRegistry(metaByIso2);
+      cache.liveVideoSources = hlsSources;
+      // Only map strictly qualified HLS LiveVideoSource records to globe markers (zero JPG/MJPEG snapshots)
+      cache.cameras = hlsSources.map((s) => ({
+        id: s.sourceId,
+        label: s.locationName,
+        region: s.administrativeRegion,
+        countryIso2: s.countryCode,
+        countryName: s.countryName,
+        lat: s.latitude,
+        lon: s.longitude,
+        category: (s.category as VerifiedCameraRecord['category']) || 'Road/Traffic',
+        purposeNote: s.purposeNote,
+        operator: s.providerName,
+        officialSourceUrl: s.providerWebsite,
+        licenseTerms: s.permittedDisplayUsage,
+        accessMethod: s.playbackEndpoint.startsWith('/api/cam') ? 'proxied_media' : 'direct_https',
+        format: 'hls',
+        streamUrl: s.playbackEndpoint,
+        corsPlayable: !s.playbackEndpoint.startsWith('/api/cam'),
+        status: s.availability,
+        lastCheckedAt: s.lastVerifiedAt,
+      }));
+      globe?.updateState({ data: { cameras: cache.cameras } });
+      onCamerasLoaded(cache.cameras);
     } catch {}
   }
 

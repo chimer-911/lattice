@@ -138,6 +138,34 @@ export class GlobeWorkspace {
             maxzoom: 10,
             attribution: 'Esri World Physical Relief',
           },
+          'ref-dark': {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256,
+            maxzoom: 16,
+            attribution: 'Esri Reference',
+          },
+          'ref-light': {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256,
+            maxzoom: 16,
+            attribution: 'Esri Reference',
+          },
+          'ref-places': {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256,
+            maxzoom: 19,
+            attribution: 'Esri Places & Boundaries',
+          },
+          'ref-roads': {
+            type: 'raster',
+            tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'],
+            tileSize: 256,
+            maxzoom: 19,
+            attribution: 'Esri Streets & Transport',
+          },
           'aws-dem': {
             type: 'raster-dem',
             tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
@@ -240,6 +268,36 @@ export class GlobeWorkspace {
         ],
         'line-width': ['case', ['boolean', ['feature-state', 'selected'], false], 1.7, 0.75],
       },
+    });
+
+    // Hybrid Google-style deep-zoom labels (z1..z19) rendered above polygon wash across every basemap mode
+    this.map.addLayer({
+      id: 'labels-dark-ref',
+      type: 'raster',
+      source: 'ref-dark',
+      paint: { 'raster-opacity': 0.92 },
+    });
+    this.map.addLayer({
+      id: 'labels-light-ref',
+      type: 'raster',
+      source: 'ref-light',
+      layout: { visibility: 'none' },
+      paint: { 'raster-opacity': 0.96 },
+    });
+    this.map.addLayer({
+      id: 'labels-hybrid-places',
+      type: 'raster',
+      source: 'ref-places',
+      layout: { visibility: 'none' },
+      paint: { 'raster-opacity': 0.94 },
+    });
+    this.map.addLayer({
+      id: 'labels-hybrid-roads',
+      type: 'raster',
+      source: 'ref-roads',
+      minzoom: 6,
+      layout: { visibility: 'none' },
+      paint: { 'raster-opacity': 0.85 },
     });
 
     this.map.addSource('terminator-src', { type: 'geojson', data: emptyFC });
@@ -491,6 +549,10 @@ export class GlobeWorkspace {
     vis('base-sat', id === 'sat');
     vis('base-terrain', id === 'terrain');
     vis('base-night-lights', id === 'night');
+    vis('labels-dark-ref', id === 'carto' && this.themeMode === 'dark');
+    vis('labels-light-ref', id === 'carto' && this.themeMode === 'light');
+    vis('labels-hybrid-places', id !== 'carto');
+    vis('labels-hybrid-roads', id !== 'carto');
     this.applyThemePaint();
   }
 
@@ -498,6 +560,28 @@ export class GlobeWorkspace {
     if (!this.ready) return;
     const isLight = this.themeMode === 'light';
     const isCarto = this.activeBasemap === 'carto';
+
+    const vis = (layerId: string, show: boolean) => {
+      if (this.map.getLayer(layerId)) this.map.setLayoutProperty(layerId, 'visibility', show ? 'visible' : 'none');
+    };
+    vis('labels-dark-ref', isCarto && !isLight);
+    vis('labels-light-ref', isCarto && isLight);
+    vis('labels-hybrid-places', true);
+    vis('labels-hybrid-roads', true);
+    if (this.map.getLayer('labels-hybrid-places')) {
+      this.map.setPaintProperty(
+        'labels-hybrid-places',
+        'raster-opacity',
+        isCarto ? (['interpolate', ['linear'], ['zoom'], 13, 0, 16, 0.85] as unknown as number) : 0.94,
+      );
+    }
+    if (this.map.getLayer('labels-hybrid-roads')) {
+      this.map.setPaintProperty(
+        'labels-hybrid-roads',
+        'raster-opacity',
+        isCarto ? (['interpolate', ['linear'], ['zoom'], 12, 0, 15, 0.55] as unknown as number) : 0.85,
+      );
+    }
 
     if (this.map.getLayer('ocean-bg')) {
       this.map.setPaintProperty('ocean-bg', 'background-color', isLight ? '#d6e2ed' : '#090e15');
@@ -514,8 +598,8 @@ export class GlobeWorkspace {
       const baseFill = !isCarto
         ? 'rgba(0, 0, 0, 0.01)'
         : isLight
-          ? 'rgba(238, 241, 237, 0.94)'
-          : 'rgba(26, 34, 48, 0.92)';
+          ? 'rgba(238, 241, 237, 0.22)'
+          : 'rgba(26, 34, 48, 0.24)';
       this.map.setPaintProperty('countries-fill', 'fill-color', [
         'case',
         ['boolean', ['feature-state', 'selected'], false],

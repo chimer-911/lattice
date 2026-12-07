@@ -1250,10 +1250,109 @@ export async function handleV1Api(req, res) {
           geminiEnv: Boolean(process.env.GEMINI_API_KEY),
           groqEnv: Boolean(process.env.GROQ_API_KEY),
           openrouterEnv: Boolean(process.env.OPENROUTER_API_KEY),
-          keylessRouter: 'pollinations',
+          keylessRouter: 'smart-multi-llm7-pollinations',
         },
       },
     }), 120);
+  }
+
+  if (route === 'models') {
+    const routerCatalog = [
+      { id: 'llm7/gemma4:31b', provider: 'llm7.io', model: 'gemma4:31b', vision: true, keyless: true, tier: 'turbo' },
+      { id: 'pollinations/openai-fast', provider: 'pollinations.ai', model: 'openai-fast', vision: false, keyless: true, tier: 'anonymous' },
+      { id: 'llm7/gpt-oss:120b', provider: 'llm7.io', model: 'gpt-oss:120b', vision: false, keyless: true, tier: 'pro' },
+      { id: 'llm7/minimax-m3', provider: 'llm7.io', model: 'minimax-m3', vision: true, keyless: true, tier: 'pro' },
+      { id: 'llm7/gpt-oss:20b', provider: 'llm7.io', model: 'gpt-oss:20b', vision: false, keyless: true, tier: 'turbo' },
+      { id: 'llm7/mistral-Nemo-Instruct-2407', provider: 'llm7.io', model: 'mistral-Nemo-Instruct-2407', vision: false, keyless: true, tier: 'turbo' },
+    ].map((m) => ({
+      ...m,
+      inCooldown: (upstreamCooldownUntil.get(`llm:${m.provider}`) || 0) > Date.now(),
+    }));
+    return sendJson(res, 200, envelope('reticle_ai_router', 'derived_calc', 'live', {
+      models: routerCatalog,
+      strategy: 'smart-cooldown-failover',
+    }), 30);
+  }
+
+  if (route === 'vision' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    if (!body.authorizedProcessing) {
+      return sendJson(res, 403, envelope('reticle_vision', 'derived_calc', 'live', {
+        error: 'Feed does not permit frame analysis or automated processing.',
+      }, { degraded: true }), 0);
+    }
+    const imageUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    const prompt = String(body.prompt || 'Describe visible weather, traffic/mobility, environment conditions, and uncertainty concisely. Do not identify individuals.').slice(0, 600);
+    if (!imageUrl.startsWith('data:image/') || imageUrl.length > 1_800_000) {
+      return sendJson(res, 400, envelope('reticle_vision', 'derived_calc', 'live', {
+        error: 'Valid data:image/* payload under 1.8MB required.',
+      }, { degraded: true }), 0);
+    }
+    const visionRoutes = [
+      { name: 'llm7/gemma4:31b', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'gemma4:31b' },
+      { name: 'llm7/minimax-m3', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'minimax-m3' },
+    ];
+    const attempts = [];
+    for (const rt of visionRoutes) {
+      if ((upstreamCooldownUntil.get(`llm:${rt.host}`) || 0) > Date.now()) {
+        attempts.push({ provider: rt.name, status: 'cooldown' });
+        continue;
+      }
+      try {
+        const r = await fetch(rt.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: rt.model,
+            messages: [
+              {
+                role: 'system',
+                content: 'You are LATTICE Live Video Intelligence. Describe strictly what is visually observable in the authorized frame. Explicitly note ambiguity/obstruction/lighting. Never infer personal identities or biometric traits.',
+              },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt },
+                  { type: 'image_url', image_url: { url: imageUrl } },
+                ],
+              },
+            ],
+            max_tokens: 320,
+            temperature: 0.2,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (r.status === 429) {
+          upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 15000);
+          attempts.push({ provider: rt.name, status: 'http_429' });
+          continue;
+        }
+        if (!r.ok) {
+          attempts.push({ provider: rt.name, status: `http_${r.status}` });
+          continue;
+        }
+        const d = await r.json();
+        const text = d?.choices?.[0]?.message?.content?.trim() || '';
+        if (text) {
+          attempts.push({ provider: rt.name, status: 'ok' });
+          return sendJson(res, 200, envelope('reticle_vision', 'model_estimate', 'near_realtime', {
+            providerUsed: rt.name,
+            keyless: true,
+            attempts,
+            analysis: text,
+          }), 0);
+        }
+      } catch (err) {
+        attempts.push({ provider: rt.name, status: err?.name || 'error' });
+      }
+    }
+    return sendJson(res, 200, envelope('reticle_vision', 'model_estimate', 'near_realtime', {
+      providerUsed: 'unavailable',
+      keyless: true,
+      attempts,
+      analysis: null,
+      reason: 'Keyless vision models busy or rate-limited; retry shortly.',
+    }, { degraded: true }), 0);
   }
 
   if (route === 'investigations') {
@@ -1335,10 +1434,11 @@ export async function handleV1Api(req, res) {
         });
       }
     }
-    // Empirical Dec 2026 keyless OpenAI-compatible multi-model cascade (zero user API keys needed; shared free rate limits)
+    // Empirical Dec 2026 keyless multi-provider smart cascade (Pollinations fast text + llm7.io open/frontier weights)
     routes.push(
       {
         kind: 'openai',
+        host: 'pollinations.ai',
         name: 'pollinations/openai-fast',
         endpoint: 'https://text.pollinations.ai/openai',
         model: 'openai-fast',
@@ -1346,28 +1446,43 @@ export async function handleV1Api(req, res) {
       },
       {
         kind: 'openai',
-        name: 'pollinations/gpt-oss-20b',
-        endpoint: 'https://text.pollinations.ai/openai',
-        model: 'gpt-oss-20b',
+        host: 'llm7.io',
+        name: 'llm7/gemma4:31b',
+        endpoint: 'https://api.llm7.io/v1/chat/completions',
+        model: 'gemma4:31b',
         key: '',
       },
       {
         kind: 'openai',
-        name: 'pollinations/ovh-reasoning',
-        endpoint: 'https://text.pollinations.ai/openai',
-        model: 'ovh-reasoning',
+        host: 'llm7.io',
+        name: 'llm7/gpt-oss:120b',
+        endpoint: 'https://api.llm7.io/v1/chat/completions',
+        model: 'gpt-oss:120b',
         key: '',
       },
       {
         kind: 'openai',
-        name: 'pollinations/openai',
-        endpoint: 'https://text.pollinations.ai/openai',
-        model: 'openai',
+        host: 'llm7.io',
+        name: 'llm7/gpt-oss:20b',
+        endpoint: 'https://api.llm7.io/v1/chat/completions',
+        model: 'gpt-oss:20b',
+        key: '',
+      },
+      {
+        kind: 'openai',
+        host: 'llm7.io',
+        name: 'llm7/mistral-Nemo-Instruct-2407',
+        endpoint: 'https://api.llm7.io/v1/chat/completions',
+        model: 'mistral-Nemo-Instruct-2407',
         key: '',
       },
     );
 
     for (const rt of routes) {
+      if (rt.host && (upstreamCooldownUntil.get(`llm:${rt.host}`) || 0) > Date.now()) {
+        attempts.push({ provider: rt.name, status: 'cooldown_skipped' });
+        continue;
+      }
       try {
         let text = '';
         if (rt.kind === 'gemini') {
@@ -1407,6 +1522,9 @@ export async function handleV1Api(req, res) {
             }),
             signal: AbortSignal.timeout(8500),
           });
+          if (r.status === 429 && rt.host) {
+            upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 12000);
+          }
           if (!r.ok) {
             attempts.push({ provider: rt.name, status: `http_${r.status}` });
             continue;

@@ -34,6 +34,12 @@ import {
 import { WORLD_SPACE_CITIES, assessGeomagneticScale } from '../src/services/spaceService';
 import { normalizeArxivHttpsUrl } from '../src/services/networkService';
 import {
+  NO_LIVE_VIDEO_MESSAGE,
+  buildGeoVideoHierarchy,
+  getCountryLiveVideoCoverage,
+  toQualifiedLiveVideoSources,
+} from '../src/core/liveVideo';
+import {
   buildCameraCoverageMessage,
   filterVerifiedCameras,
   formatCameraMediaSrc,
@@ -1479,6 +1485,39 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(perspTs).toContain('refreshAirspaceAt');
     expect(mainTs).toContain('detectGnssIntegrityZones');
     expect(mainTs).toContain('findOverpasses');
+  });
+
+  it('Live Video Intelligence Stage 1: filters strictly verified HLS streams, rejects JPGs, builds Geo hierarchy, and enforces AI/label integrity', () => {
+    const camFile = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/data/cameras_verified.json'), 'utf8'));
+    const meta = JSON.parse(fs.readFileSync(path.join(ROOT, 'public/data/countries_meta.json'), 'utf8'));
+    const hlsSources = toQualifiedLiveVideoSources(camFile.cameras || [], meta);
+
+    expect(hlsSources.length).toBeGreaterThanOrEqual(350);
+    expect(hlsSources.every((s) => s.streamProtocol === 'hls' && s.availability === 'verified_working')).toBe(true);
+    expect(hlsSources.every((s) => s.playbackHealth === 'UNAVAILABLE')).toBe(true);
+
+    const uncovered = getCountryLiveVideoCoverage('IN', 'India', hlsSources);
+    expect(uncovered.hasCoverage).toBe(false);
+    expect(uncovered.count).toBe(0);
+    expect(uncovered.message).toContain(NO_LIVE_VIDEO_MESSAGE);
+
+    const tree = buildGeoVideoHierarchy(hlsSources);
+    expect(tree.world).toBe('Earth');
+    expect(tree.continents.length).toBeGreaterThanOrEqual(2);
+
+    const handlersJs = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    expect(handlersJs).toContain('https://api.llm7.io/v1/chat/completions');
+    expect(handlersJs).toContain('gemma4:31b');
+    expect(handlersJs).toContain('authorizedProcessing');
+
+    const globeTs = fs.readFileSync(path.join(ROOT, 'src/map/GlobeWorkspace.ts'), 'utf8');
+    expect(globeTs).toContain('World_Boundaries_and_Places');
+    expect(globeTs).toContain('World_Transportation');
+
+    const heroTs = fs.readFileSync(path.join(ROOT, 'src/components/LandingHero.ts'), 'utf8');
+    const wireTs = fs.readFileSync(path.join(ROOT, 'src/components/NewsDropFeed.ts'), 'utf8');
+    expect(heroTs).toContain('heroParallaxBg');
+    expect(wireTs).toContain('just-dropped');
   });
 });
 

@@ -24,11 +24,14 @@ import {
   type SelectedLatticeEntity,
 } from './components/EntityInspector';
 import { SourcesModal } from './components/SourcesModal';
+import { LandingHero } from './components/LandingHero';
+import { NewsDropFeed } from './components/NewsDropFeed';
 import { InvestigateWorkspace } from './components/InvestigateView';
 import { CompareWorkspace } from './components/CompareView';
 import { MonitorWorkspace } from './components/MonitorView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
+import { loadLiveVideoRegistry } from './services/videoRegistryService';
 import { LatticeShell, type InspectorSectionId } from './shell/LatticeShell';
 import type { LatticePerspectiveId } from './core/entities';
 import {
@@ -75,6 +78,7 @@ export async function bootLattice(): Promise<void> {
   const feedCache: PerspectiveFeedCache = {
     allEvents: [],
     cameras: [],
+    liveVideoSources: [],
     buoys: [],
     ais: [],
     flights: [],
@@ -100,8 +104,11 @@ export async function bootLattice(): Promise<void> {
   let asyncCountryDetail: EntityContextData['asyncCountryDetail'] | undefined;
   let asyncPortSeries: EntityContextData['asyncPortSeries'] | undefined;
   let liveTelemetry: LiveLocationTelemetry | undefined;
+  let aiBriefState: EntityContextData['aiBrief'] | undefined;
 
   const sourcesModal = new SourcesModal();
+  const landingHero = new LandingHero(root);
+  const newsWire = new NewsDropFeed();
   const investigateWs = new InvestigateWorkspace();
   const compareWs = new CompareWorkspace();
   const monitorWs = new MonitorWorkspace();
@@ -199,6 +206,8 @@ export async function bootLattice(): Promise<void> {
       asyncCountryDetail,
       asyncPortSeries,
       liveTelemetry,
+      liveVideoSources: feedCache.liveVideoSources,
+      aiBrief: aiBriefState,
     });
     activeJumpTargets = rendered.jumpTargets;
     activeBriefMd = rendered.briefMarkdown;
@@ -249,6 +258,41 @@ export async function bootLattice(): Promise<void> {
         perspective: shell.getState().perspective,
       });
       if (msgEl) msgEl.textContent = `Saved "${pos.label}" to Saved Work.`;
+    });
+
+    body.querySelector('#btnRunAiBrief')?.addEventListener('click', async () => {
+      if (!selectedEntity) return;
+      const targetEntity = selectedEntity;
+      const pos = getEntityLatLon(targetEntity);
+      aiBriefState = { loading: true };
+      renderCurrentInspector('evidence');
+      try {
+        const evidence = [
+          { id: 'E-1', entity: pos.label, coords: `${pos.lat.toFixed(3)}, ${pos.lon.toFixed(3)}`, weather: liveTelemetry?.weatherText || 'Unavailable' },
+          { id: 'E-2', newsCount: liveTelemetry?.newsItems?.length || 0, aqi: liveTelemetry?.aqiText || 'Unavailable' },
+        ];
+        const r = await fetch('/api/v1/brief', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: `Explain situational context and limitations for ${pos.label}.`, evidence }),
+        });
+        const j = (await r.json()) as {
+          providerUsed?: string;
+          text?: string;
+          reason?: string;
+          data?: { providerUsed?: string; text?: string; reason?: string };
+        };
+        if (selectedEntity !== targetEntity) return;
+        const p = j.data || j;
+        aiBriefState = {
+          loading: false,
+          providerUsed: p.providerUsed || 'keyless-router',
+          text: p.text || p.reason || 'Remote models busy.',
+        };
+      } catch {
+        aiBriefState = { loading: false, providerUsed: 'offline', text: 'Failed to reach external AI router.' };
+      }
+      renderCurrentInspector('evidence');
     });
 
     body.querySelector('#btnRefreshCamera')?.addEventListener('click', () => {
@@ -358,6 +402,7 @@ export async function bootLattice(): Promise<void> {
     asyncCountryDetail = undefined;
     asyncPortSeries = undefined;
     liveTelemetry = undefined;
+    aiBriefState = undefined;
     const pos = getEntityLatLon(ent);
     const zoomTarget =
       ent.kind === 'country'
@@ -528,6 +573,44 @@ export async function bootLattice(): Promise<void> {
     },
   );
 
+  const triggerPerspective = (perspId: LatticePerspectiveId) => {
+    shell.setState({ radarPlaying: false });
+    void activatePerspectiveFeeds(
+      perspId,
+      globe,
+      feedCache,
+      () => {
+        palette.updateIndex({ events: feedCache.allEvents, chokepoints: feedCache.chokepoints });
+        const st = shell.getState();
+        applyTimelineWindow(st.timeWindowHours, st.timelineOffsetPct);
+        updateHudAndBadges();
+      },
+      (cams) => {
+        const st = shell.getState();
+        const filteredCams = filterVerifiedCameras(cams, {
+          category: st.cameraCategoryFilter,
+          status: st.cameraStatusFilter,
+        });
+        globe?.updateState({ data: { cameras: filteredCams } });
+        updateHudAndBadges();
+      },
+      metaRecord,
+    ).then((hudText) => {
+      shell.setState({ liveHudNote: hudText });
+    });
+  };
+
+  const openHeroOverlay = () => {
+    landingHero.open((startPersp) => {
+      if (startPersp) {
+        const p = startPersp as LatticePerspectiveId;
+        shell.setState({ perspective: p, environment: 'explore', mobilePane: 'map' });
+        triggerPerspective(p);
+      }
+      window.setTimeout(() => globe?.resize(), 40);
+    });
+  };
+
   const shell = new LatticeShell(
     root,
     {
@@ -543,31 +626,7 @@ export async function bootLattice(): Promise<void> {
       onOpenSearch: () => palette.open(),
       onOpenSources: () => sourcesModal.open(),
       onInspectorTabChange: (tab) => renderCurrentInspector(tab),
-      onPerspectiveChange: (perspId) => {
-        shell.setState({ radarPlaying: false });
-        void activatePerspectiveFeeds(
-          perspId,
-          globe,
-          feedCache,
-          () => {
-            palette.updateIndex({ events: feedCache.allEvents, chokepoints: feedCache.chokepoints });
-            const st = shell.getState();
-            applyTimelineWindow(st.timeWindowHours, st.timelineOffsetPct);
-            updateHudAndBadges();
-          },
-          (cams) => {
-            const st = shell.getState();
-            const filteredCams = filterVerifiedCameras(cams, {
-              category: st.cameraCategoryFilter,
-              status: st.cameraStatusFilter,
-            });
-            globe?.updateState({ data: { cameras: filteredCams } });
-            updateHudAndBadges();
-          },
-        ).then((hudText) => {
-          shell.setState({ liveHudNote: hudText });
-        });
-      },
+      onPerspectiveChange: triggerPerspective,
       onCameraFilterChange: (category, status) => {
         const filteredCams = filterVerifiedCameras(feedCache.cameras, { category, status });
         globe?.updateState({ data: { cameras: filteredCams } });
@@ -619,10 +678,30 @@ export async function bootLattice(): Promise<void> {
           void renderActiveEnvironment();
         }
       },
+      onOpenHomeLanding: openHeroOverlay,
     },
   );
 
   shell.mount();
+
+  const wireHost = shell.getNewsWireMount();
+  if (wireHost) {
+    newsWire.setCallbacks((headlineQuery) => {
+      const cleanToken = headlineQuery
+        .split(/[\s\-:]+/)
+        .find((w) => w.length >= 4 && /^[A-Z]/.test(w)) || '';
+      palette.open(cleanToken);
+    });
+    newsWire.mountInto(wireHost);
+  }
+
+  let shouldShowHero = false;
+  try {
+    shouldShowHero = sessionStorage.getItem('lattice_hero_seen') !== '1';
+  } catch {}
+  if (shouldShowHero) {
+    openHeroOverlay();
+  }
 
   const mapHost = shell.getMapContainer();
   if (!mapHost) return;
@@ -733,6 +812,17 @@ export async function bootLattice(): Promise<void> {
   });
   applyTimelineWindow(shell.getState().timeWindowHours, shell.getState().timelineOffsetPct);
   updateHudAndBadges();
+
+  // Preload Stage 1 verified HLS Live Video registry & update Hero telemetry
+  void loadLiveVideoRegistry(metaRecord).then((hlsFeeds) => {
+    feedCache.liveVideoSources = hlsFeeds;
+    const countrySet = new Set(hlsFeeds.map((f) => f.countryCode));
+    landingHero.updateMetrics({
+      liveVideoFeeds: hlsFeeds.length,
+      countriesWithVideo: countrySet.size,
+      eventsCount: feedCache.allEvents.length,
+    });
+  });
 
   // Real-time background telemetry heartbeat (60s), 2s J2 orbital propagation tick & radar frame animation
   window.setInterval(() => {

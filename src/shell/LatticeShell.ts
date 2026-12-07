@@ -76,6 +76,7 @@ export interface LatticeShellCallbacks {
   onSyncNow?: () => void;
   onProbeModeChange?: (enabled: boolean) => void;
   onRadarPlayToggle?: (playing: boolean) => void;
+  onOpenHomeLanding?: () => void;
 }
 
 const DEFAULT_LAYER_LABELS: Record<string, string> = {
@@ -232,11 +233,16 @@ export class LatticeShell {
     return this.root.querySelector('#latticeEnvOverlay');
   }
 
-  /** Preserves #latticeMapCanvas WebGL context across UI state updates! */
+  getNewsWireMount(): HTMLElement | null {
+    return this.root.querySelector('#latticeNewsWireMount');
+  }
+
+  /** Preserves #latticeMapCanvas WebGL context and continuous right news wire across UI state updates! */
   private patchDomPreservingMap(): void {
     const canvasHost = this.root.querySelector('#latticeMapCanvas');
+    const wireHost = this.root.querySelector('#latticeNewsWireMount');
     const focusedId = (document.activeElement as HTMLElement | null)?.id;
-    this.renderChromeKeepingHost(canvasHost);
+    this.renderChromeKeepingHost(canvasHost, wireHost);
     if (focusedId) {
       const el = this.root.querySelector<HTMLElement>(`#${focusedId}`);
       el?.focus();
@@ -244,10 +250,10 @@ export class LatticeShell {
   }
 
   private renderInitialShell(): void {
-    this.renderChromeKeepingHost(null);
+    this.renderChromeKeepingHost(null, null);
   }
 
-  private renderChromeKeepingHost(existingCanvasHost: Element | null): void {
+  private renderChromeKeepingHost(existingCanvasHost: Element | null, existingWireHost: Element | null): void {
     const persp = getPerspectiveDef(this.state.perspective);
     const utcNow = formatLocalAndUtc(new Date()).utc;
     const wsClasses = [
@@ -400,6 +406,7 @@ export class LatticeShell {
           <main class="spatial-canvas-zone" aria-label="Spatial Canvas">
             <div class="map-viewport" id="latticeMapContainer">
               ${existingCanvasHost ? '<div id="latticeMapPlaceholder"></div>' : '<div id="latticeMapCanvas" class="map-gl-host"></div>'}
+              ${existingWireHost ? '<div id="latticeWirePlaceholder"></div>' : '<div id="latticeNewsWireMount" class="news-wire-dock desktop-only"></div>'}
               <div class="map-overlay-top">
                 <div class="map-hud-group">
                   <div class="map-pill" id="latticeActivePerspBadge">
@@ -557,6 +564,15 @@ export class LatticeShell {
     if (existingCanvasHost) {
       const placeholder = this.root.querySelector('#latticeMapPlaceholder');
       placeholder?.replaceWith(existingCanvasHost);
+    }
+    if (existingWireHost) {
+      const wirePh = this.root.querySelector('#latticeWirePlaceholder');
+      wirePh?.replaceWith(existingWireHost);
+    }
+    const wireMount = this.root.querySelector<HTMLElement>('#latticeNewsWireMount');
+    if (wireMount) {
+      const showWire = this.state.inspectorCollapsed && this.state.environment === 'explore';
+      wireMount.classList.toggle('wire-hidden', !showWire);
     }
     this.bindEvents();
   }
@@ -772,6 +788,11 @@ export class LatticeShell {
 
     this.root.querySelector('#btnLatticeSources')?.addEventListener('click', () => {
       this.callbacks.onOpenSources?.();
+    });
+
+    this.root.querySelector('#btnLatticeBrand')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      this.callbacks.onOpenHomeLanding?.();
     });
   }
 
