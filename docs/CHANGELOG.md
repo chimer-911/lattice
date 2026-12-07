@@ -1,27 +1,13 @@
-# RETICLE Rebuild Changelog (v2.0.0)
+# LATTICE Changelog (v2.0.0 — Rebuild)
 
-## Stage 0–1 — Audit, Security Hardening & Truthful Architecture
-- Audited legacy HUD dashboard and removed synthetic `depth` shaders, `HUD radar` animations, `0`-for-missing economic coercion, silent GDELT-to-EONET substitution, and India/US regional defaults.
-- Hardened backend upstream proxies in `api/_handlers.mjs`, added `/api/v1/eonet`, and introduced normalized 7-class epistemic provenance (`Official update`, `Direct observation`, `Reported by media`, `Model estimate`, `Historical data`, `Unverified`, `Unavailable`).
+## Stage 7 Baseline & Steps L1–L7 — Complete Spatial Environment Rebuild (`Obsidia Cartographica`)
+- **Clean Architecture Purge:** Replaced all legacy multi-page dashboard routes and CSS monoliths with a unified full-bleed spatial environment (`LatticeShell.ts`, `lattice-tokens.css`, `lattice-shell.css`) backed by pure domain services.
+- **Spatial Canvas (`GlobeWorkspace.ts`):** Built Esri Dark/Light Gray Canvas, Relief, Night Lights, and Satellite basemaps with local Natural Earth 110m geometry, Globe & Flat Mercator projections, dynamic solar terminator, scale-filtered city labels, and non-interleaved WebGL2 deck.gl data layers.
+- **Command Search & Chronology (`CommandPalette.ts`):** Added Raycast-style `/` & `Ctrl/Cmd+K` search and NASA Worldview-style tick-ruler temporal filtering (`24h / 7d / 30d`).
+- **Contextual Inspector & Perspectives:** Wired all 13 analytical perspectives across 4 dynamic Inspector sections (`Overview | Chronology | Links | Evidence`) including interactive SVG spatial dependency graphs, honest periodic camera viewer + category/reachability filters, and filterable 23-provider Sources modal.
+- **Workspaces:** Implemented unit-checked Comparative Analysis (`CompareView.ts`), deterministic Watch Rules (`MonitorView.ts`), and reload-persistent Saved Investigations & Calculators (`SavedWorkView.ts`).
 
-## Stage 2 — Calm Design System, Lazy Map & Neutral Start
-- Implemented calm high-contrast `Obsidia` dark/light design tokens, zero WebGL initialization on startup (`GlobeWorkspace` loaded strictly on demand), hash router (`#/` through `#/sources`) with scroll memory, and mobile-first `390x844` responsive drawer navigation (`>= 40–44px` touch targets).
-- Added global ~249-territory `CountrySelector` and neutral Question-First Home (`HomeView.ts`) with natural-language search and ambiguity disambiguation (`CommandPalette.ts`).
-
-## Stage 3–4 — Domain Workspaces (Place, Sources, Events, Economy, Transport, Space, Network)
-- Rebuilt `PlaceView.ts` (one-scroll place briefing, unit toggle, ERA5 curve, verified vs media events, opt-in map legend).
-- Documented all **23 upstream providers** in `api/_registry.mjs` and `SourcesView.ts` with license links, cadence, limitations, and filters.
-- Rebuilt `EventsView.ts` with multi-agency USGS+EMSC deduplication and separate EONET vs GDELT sections; `CompareView.ts` for up to 6 countries (CSV/JSON export + mobile stacked cards); `TransportView.ts` with global ICAO hubs and explicit Baltic AIS bounds; `SpaceView.ts` separating 1-min NOAA SWPC from SGP4/STAC/DONKI; `NetworkView.ts` with geographically independent DoH/PeeringDB context and HTTPS normalized arXiv links.
-
-## Stage 5 — Verified Camera Audit & Honest Public Camera Explorer
-- Added `scripts/audit_cameras.mjs` and generated `public/data/cameras_verified.json` (`1,754` audited cameras across `12` countries with operator, official portal link, terms, purpose note, category, and HTTP probe health); purged all `733` scraped YouTube embeds (`ytlive`) and `1,509` commercial/unverified community webcams.
-- Tightened `/api/cam` SSRF allowlist strictly around audited agency hosts and removed `/api/v1/ytlive`.
-- Replaced CV-tagged `LiveCctvPage` with `CamerasView.ts` (zero surveillance/object-tagging controls, single-stream browser playback verification, dynamic `hls.js` chunking shrinking initial app bundle by ~600 KB, honest uncovered-country notices).
-
-## Stage 6 — Watch Monitor, Cited Briefs & Progressive Technical Tools
-- Built `MonitorView.ts` with quiet country/topic/severity watch rules persisted in browser IndexedDB, manual/pause zero-polling guarantee, deduplicated match feed, and delete Undo recovery.
-- Built `BriefsView.ts` with geographic scope & time window headers, interactive `[E-#]` citation pills backed by `#briefSourceDrawer`, `"Report inaccurate summary"` local feedback, Markdown/JSON export, and deterministic cited fallback on AI endpoint timeouts.
-- Wrapped Solar Shadow, Terrain RF LOS (with explicit Open-Meteo DEM offline error disclosure), Wadati seismic, Optical GSD, and Connected Entity Graph inside collapsed-by-default `TechnicalToolsPanel.ts`.
-
-## Stage 7 — Security Audit, Mobile Perf Profiling & Release Verification
-- Verified `0` leaked credentials, strict external URL validation (`sanitizeExternalUrl`) & HTML escaping (`escapeHtml`), full end-to-end Chromium verification across desktop (`1440x900`) and constrained mobile (`390x844`), and updated project documentation (`README.md`, `docs/LIMITATIONS.md`, `docs/CHANGELOG.md`).
+## Step L8 — Real-Time Dynamic Feeds, Hardening & E2E Production Verification
+- **Live Telemetry & Dynamic Feeds:** Added 60s background live sync toggle (`Live / Paused` + manual `Sync`), 2-second real-time J2 orbital propagation (`Space & Earth Observation`), dynamic pan-and-scan ADS-B aircraft updates (`Aviation`), Play/Pause RainViewer radar animation (`Climate & Hazards`), clickable flights/satellites/buoys/AIS vessels, and Shift+Click / `Probe` coordinate inspection.
+- **On-Demand Entity Recon:** Every selected geographic entity now loads live Open-Meteo weather, CAMS AQI, DEM elevation, regional media headlines, deterministic orbital overpasses, on-demand 150nm ADS-B airspace scans with GNSS integrity flagging, live Sentinel-2 optical STAC captures, and manual camera frame refresh.
+- **Investigate Workbench (`InvestigateView.ts`):** Added dedicated live workbench combining NOAA SWPC solar telemetry, markets/FX, CISA KEV advisories, Cloudflare DoH + RIPE ASN lookup, CAIDA IODA/BGP checks, 16-point DEM terrain elevation profiles, and NOAA METAR aviation boards.

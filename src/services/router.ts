@@ -27,80 +27,16 @@ export interface ParsedRoute {
   label?: string;
 }
 
-export interface NavDestination {
-  kind: RouteKind;
-  hash: string;
-  label: string;
-  summary: string;
-}
-
-export const PRIMARY_DESTINATIONS: NavDestination[] = [
-  {
-    kind: 'home',
-    hash: '#/',
-    label: 'Explore',
-    summary: 'Overview, global search, and active verified digest',
-  },
-  {
-    kind: 'events',
-    hash: '#/events',
-    label: 'Events & Alerts',
-    summary: 'Earthquakes, wildfires, disasters, and reported disruptions',
-  },
-  {
-    kind: 'compare',
-    hash: '#/compare',
-    label: 'Compare Economies',
-    summary: 'Cross-country GDP, CPI inflation, power mix, and trade corridors',
-  },
-  {
-    kind: 'transport',
-    hash: '#/transport',
-    label: 'Transport & Weather',
-    summary: 'Aviation tracks, maritime chokepoints, and METAR airport weather',
-  },
-  {
-    kind: 'space',
-    hash: '#/space',
-    label: 'Space & Imagery',
-    summary: 'Satellite passes, launch schedule, solar weather, and Sentinel-2 scenes',
-  },
-  {
-    kind: 'network',
-    hash: '#/network',
-    label: 'Network & Cyber',
-    summary: 'Domain DNS/ASN routing, regional outages, CISA KEVs, and preprints',
-  },
-  {
-    kind: 'cameras',
-    hash: '#/cameras',
-    label: 'Public Cameras',
-    summary: 'Official agency highway and transit feeds with transparent status',
-  },
-  {
-    kind: 'monitor',
-    hash: '#/monitor',
-    label: 'Monitor & Briefs',
-    summary: 'Saved places, cited situation notes, and research relationships',
-  },
-  {
-    kind: 'sources',
-    hash: '#/sources',
-    label: 'Sources & Coverage',
-    summary: 'Upstream data providers, update cadences, licenses, and regional gaps',
-  },
-];
-
 const STATIC_ROUTE_META: Record<Exclude<RouteKind, 'place'>, { hash: string; title: string; tab: TopTabId }> = {
   home: { hash: '#/', title: 'Explore', tab: 'earth' },
-  events: { hash: '#/events', title: 'Events & Alerts', tab: 'events' },
-  compare: { hash: '#/compare', title: 'Compare Countries & Economies', tab: 'economy' },
-  transport: { hash: '#/transport', title: 'Airspace, Maritime & Weather', tab: 'mobility' },
-  space: { hash: '#/space', title: 'Satellites & Earth Imagery', tab: 'space' },
-  network: { hash: '#/network', title: 'Network, Routing & Cyber', tab: 'signals' },
+  events: { hash: '#/events', title: 'Events & Crises', tab: 'events' },
+  compare: { hash: '#/compare', title: 'Compare Places & Indicators', tab: 'economy' },
+  transport: { hash: '#/transport', title: 'Mobility & Oceans', tab: 'mobility' },
+  space: { hash: '#/space', title: 'Space & Earth Observation', tab: 'space' },
+  network: { hash: '#/network', title: 'Telecom & Digital Infrastructure', tab: 'signals' },
   cameras: { hash: '#/cameras', title: 'Public Cameras & Agencies', tab: 'cctv' },
-  monitor: { hash: '#/monitor', title: 'Monitor & Saved Briefs', tab: 'ontology' },
-  sources: { hash: '#/sources', title: 'Data Sources & Coverage', tab: 'earth' },
+  monitor: { hash: '#/monitor', title: 'Monitor & Saved Work', tab: 'ontology' },
+  sources: { hash: '#/sources', title: 'Source Registry & Coverage', tab: 'earth' },
 };
 
 const ROUTE_ALIASES: Record<string, Exclude<RouteKind, 'place'>> = {
@@ -123,6 +59,7 @@ const ROUTE_ALIASES: Record<string, Exclude<RouteKind, 'place'>> = {
   monitor: 'monitor',
   ontology: 'monitor',
   briefs: 'monitor',
+  saved: 'monitor',
   sources: 'sources',
 };
 
@@ -208,7 +145,7 @@ export function parseHashRoute(rawHash: string): ParsedRoute {
     return {
       kind: 'place',
       hash: '#/place',
-      title: 'Place Briefing',
+      title: 'Place Investigation',
       tab: 'earth',
       placeKind: 'current',
     };
@@ -219,7 +156,6 @@ export function parseHashRoute(rawHash: string): ParsedRoute {
     return { kind: mapped, ...STATIC_ROUTE_META[mapped] };
   }
 
-  // Fallback unknown hashes to Explore home calmly without throwing
   return { kind: 'home', ...STATIC_ROUTE_META.home };
 }
 
@@ -230,7 +166,6 @@ export function routeForTab(tab: TopTabId): ParsedRoute {
   return { kind: hit[0], ...hit[1] };
 }
 
-/** In-memory per-route scroll store used across Back/Forward hash navigation. */
 export class RouteScrollMemory {
   private positions = new Map<string, number>();
 
@@ -283,7 +218,6 @@ export class HashRouter {
     window.addEventListener('hashchange', () => {
       const next = parseHashRoute(window.location.hash);
       if (next.hash === this.currentHash) return;
-      // Browser Back / Forward triggered hashchange; restore previous scroll offset
       this.transitionLockUntil = Date.now() + 80;
       this.currentHash = next.hash;
       const restoreY = this.scrollMemory.get(next.hash);

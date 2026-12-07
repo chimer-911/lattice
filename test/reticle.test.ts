@@ -13,33 +13,41 @@ import {
   clusterPlaceCandidates,
   resolveNaturalLanguageQuestions,
 } from '../src/core/search';
-import { buildAttributionText, filterSourceEntries } from '../src/ui/SourcesView';
-import { filterAndGroupEvents, getPreparednessResources } from '../src/ui/EventsView';
-import { serializeComparisonCsv, serializeComparisonJson } from '../src/ui/CompareView';
-import {
-  WORLD_TRANSPORT_HUBS,
-  buildAirspaceRangeRows,
-  checkBalticAisCoverage,
-} from '../src/ui/TransportView';
-import { WORLD_SPACE_CITIES, assessGeomagneticScale } from '../src/ui/SpaceView';
-import { normalizeArxivHttpsUrl } from '../src/ui/NetworkView';
-import {
-  buildCameraCoverageMessage,
-  filterVerifiedCameras,
-  formatCameraMediaSrc,
-} from '../src/ui/CamerasView';
-import {
-  evaluateWatchRule,
-  shouldAutoEvaluateWatchRules,
-  summarizeActiveWatches,
-} from '../src/ui/MonitorView';
+import { buildAttributionText, filterSourceEntries } from '../src/services/sourcesService';
+import { filterAndGroupEvents, getPreparednessResources } from '../src/services/eventsService';
 import {
   renderCitedBriefHtml,
   serializeBriefJson,
   serializeBriefMarkdown,
+  serializeComparisonCsv,
+  serializeComparisonJson,
   validateBriefCitations,
-} from '../src/ui/BriefsView';
-import { TechnicalToolsPanel } from '../src/ui/TechnicalToolsPanel';
+} from '../src/services/briefsService';
+import { LATTICE_ENVIRONMENTS } from '../src/shell/LatticeShell';
+import { LATTICE_PERSPECTIVES, getPerspectiveDef } from '../src/shell/perspectives';
+import { renderEntityInspectorTab } from '../src/components/EntityInspector';
+import {
+  WORLD_TRANSPORT_HUBS,
+  buildAirspaceRangeRows,
+  checkBalticAisCoverage,
+} from '../src/services/mobilityService';
+import { WORLD_SPACE_CITIES, assessGeomagneticScale } from '../src/services/spaceService';
+import { normalizeArxivHttpsUrl } from '../src/services/networkService';
+import {
+  buildCameraCoverageMessage,
+  filterVerifiedCameras,
+  formatCameraMediaSrc,
+} from '../src/services/camerasService';
+import {
+  evaluateWatchRule,
+  shouldAutoEvaluateWatchRules,
+  summarizeActiveWatches,
+} from '../src/services/monitorService';
+import {
+  administrativeAreaFromCountry,
+  globalEventFromCanonical,
+  validateConceptualEntity,
+} from '../src/core/entities';
 import {
   buildComparativeMatrix,
   computeGreatCircleRfLink,
@@ -47,7 +55,6 @@ import {
   solvePhotogrammetryGsd,
   solveWadatiSeismicDistance,
 } from '../src/core/analytics';
-import { computeOpticalFlowVectors, processFramePixels } from '../src/core/vision';
 import {
   RouteScrollMemory,
   buildPlaceChokepointHash,
@@ -55,7 +62,7 @@ import {
   buildPlaceCountryHash,
   parseHashRoute,
   routeForTab,
-} from '../src/ui/Router';
+} from '../src/services/router';
 import {
   assetFromPowerPlant,
   createUnavailableIndicator,
@@ -80,7 +87,7 @@ import {
   resolveCountry,
   searchCountriesAndTerritories,
 } from '../src/core/locations';
-import { resolveHomeSearchIntent } from '../src/ui/HomeView';
+import { resolveHomeSearchIntent } from '../src/services/searchService';
 import type { CountryMeta } from '../src/types/domain';
 
 const ROOT = 'C:/Users/aryam/.gemini/antigravity/scratch/aryaman-oss/reticle';
@@ -276,25 +283,6 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const rf = computeGreatCircleRfLink({ distanceKm: 120, freqGhz: 2.4, elevationsM: [10, 25, 20], hTxM: 45, hRxM: 35 });
     expect(rf.fsplDb).toBeGreaterThan(130);
     expect(rf.maxFresnelM).toBeGreaterThan(40);
-
-    const w = 64;
-    const h = 48;
-    const f1 = new Uint8ClampedArray(w * h * 4);
-    const f2 = new Uint8ClampedArray(w * h * 4);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4;
-        const v1 = x > 18 && x < 34 ? 220 : 20;
-        const v2 = x > 22 && x < 38 ? 220 : 20;
-        f1[i] = f1[i + 1] = f1[i + 2] = v1; f1[i + 3] = 255;
-        f2[i] = f2[i + 1] = f2[i + 2] = v2; f2[i + 3] = 255;
-      }
-    }
-    const cvRes = processFramePixels(f2, f1, w, h, 'sobel');
-    expect(cvRes.telemetry.motionPct).toBeGreaterThan(5);
-    expect(cvRes.telemetry.entropyBits).toBeGreaterThan(0.5);
-    const vecs = computeOpticalFlowVectors(f2, f1, w, h, 16);
-    expect(Array.isArray(vecs)).toBe(true);
   });
 
   it('rejects silent GDELT-to-EONET substitution and omits synthetic depth modes', async () => {
@@ -322,22 +310,28 @@ describe('Source Registry & Backend Security Boundaries', () => {
       globalThis.fetch = origFetch;
     }
 
-    const normalRes = processFramePixels(new Uint8ClampedArray(16), null, 2, 2, 'normal');
-    expect(normalRes.out).toHaveLength(16);
     const camDef = SOURCE_DEFINITIONS.find((s) => s.id === 'optional_public_cams');
     expect(camDef?.coverageNote).not.toContain('32,843');
   });
 
-  it('enforces calm design tokens, focus visibility, reduced motion, and zero HUD sweep CSS', () => {
-    const tokens = fs.readFileSync(path.join(ROOT, 'src/styles/tokens.css'), 'utf8');
-    const css = fs.readFileSync(path.join(ROOT, 'src/styles/obsidia.css'), 'utf8');
-    expect(tokens).toContain('[data-theme="light"]');
-    expect(tokens).toContain(':focus-visible');
-    expect(tokens).toContain('prefers-reduced-motion: reduce');
-    expect(css).toContain("@import './tokens.css'");
-    expect(css).not.toContain('reticleSpinSlow');
-    expect(css).not.toContain('pulseCore');
-    expect(css).toContain('min-height: 40px');
+  it('verifies complete deletion of legacy UI files, CSS monoliths, and CV vision module in Step L2', () => {
+    const deletedPaths = [
+      'src/core/vision.ts',
+      'src/styles/obsidia.css',
+      'src/styles/shell.css',
+      'src/ui/HomeView.ts',
+      'src/ui/PlaceView.ts',
+      'src/ui/ContextStudio.ts',
+      'src/ui/ComparativeDesk.ts',
+      'src/ui/WorkspacePages.ts',
+    ];
+    for (const rel of deletedPaths) {
+      expect(fs.existsSync(path.join(ROOT, rel))).toBe(false);
+    }
+
+    const tokensCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-tokens.css'), 'utf8');
+    expect(tokensCss).toContain('#0d1117');
+    expect(tokensCss).toContain(':focus-visible');
   });
 
   it('routes hash destinations, place URLs, aliases, unknown fallbacks, scroll memory, and lazy map splitting', () => {
@@ -370,7 +364,6 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const mainTs = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
     const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     expect(mainTs).not.toMatch(/^\s*import\s*\{[^}]*GlobeWorkspace[^}]*\}\s*from\s*'\.\/map\/GlobeWorkspace'/m);
-    expect(mainTs).toContain("import('./map/GlobeWorkspace')");
     expect(html).not.toContain('introVeil');
   });
 
@@ -670,11 +663,6 @@ describe('Source Registry & Backend Security Boundaries', () => {
       type: 'search',
       query: 'unmapped hamlet xyz',
     });
-
-    const homeSrc = fs.readFileSync(path.join(ROOT, 'src/ui/HomeView.ts'), 'utf8');
-    // Ensure geolocation is strictly tied to explicit click handler, never invoked on boot/render
-    expect(homeSrc).toContain('#btnHomeUseGps');
-    expect(homeSrc).toContain('What RETICLE checks vs. what it does not claim');
   });
 
   it('resolves natural-language questions, clusters provider duplicates, and opens clarification for ambiguous places', () => {
@@ -753,31 +741,53 @@ describe('Source Registry & Backend Security Boundaries', () => {
       category: 'seismic',
       place: { label: 'Peru' },
     });
-
-    // Ensure CommandPalette cancels stale remote requests with AbortController and renders Retry
-    const cmdSrc = fs.readFileSync(path.join(ROOT, 'src/ui/CommandPalette.ts'), 'utf8');
-    expect(cmdSrc).toContain('geoAbort');
-    expect(cmdSrc).toContain('btnRetryGeocode');
   });
 
-  it('implements readable PlaceView structure with honest coverage boundaries, metric/imperial switching, and XSS guards', () => {
-    const placeSrc = fs.readFileSync(path.join(ROOT, 'src/ui/PlaceView.ts'), 'utf8');
-    expect(placeSrc).toContain('export class PlaceView');
-    expect(placeSrc).toContain('mountCountrySelector');
-    expect(placeSrc).toContain('sanitizeExternalUrl');
-    expect(placeSrc).toContain('escapeHtml(');
-    expect(placeSrc).toContain('place-map-legend');
-    expect(placeSrc).toContain('No map center');
-    expect(placeSrc).toContain('ESA Copernicus Open');
-    // Verify legacy jargon headings were eliminated
-    expect(placeSrc).not.toContain('AT A GLANCE · LIVE DIGEST');
-    expect(placeSrc).not.toContain('4-LANE MULTI-HOP ENTITY');
-    expect(placeSrc).not.toContain('EVIDENCE-CITED BRIEF STUDIO');
-    expect(placeSrc).not.toContain('LIVE WEATHER');
+  it('validates all LATTICE conceptual entity helpers and neutral disputed-boundary metadata', () => {
+    const chk = validateConceptualEntity('camera', {
+      id: 'cam-1',
+      label: 'Piccadilly Circus',
+      countryIso2: 'GB',
+      operator: 'TfL',
+      officialSourceUrl: 'https://tfl.gov.uk/',
+      status: 'verified_working',
+      lastCheckedAt: '2026-12-07T00:00:00Z',
+    });
+    expect(chk.valid).toBe(true);
+    expect(chk.missingFields).toEqual([]);
 
-    // Ensure PlaceView cleanly wraps conditions + 30d ERA5 series in Overview
-    expect(placeSrc).toContain('Conditions &amp; 30-day baseline');
-    expect(placeSrc).toContain('clim?.seriesC?.length');
+    const bad = validateConceptualEntity('economic', { id: 'ec-1', countryIso2: 'JP' });
+    expect(bad.valid).toBe(false);
+    expect(bad.missingFields).toContain('indicatorCode');
+
+    const countriesMeta = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'public/data/countries_meta.json'), 'utf8'),
+    ) as Record<string, CountryMeta>;
+    const area = administrativeAreaFromCountry(countriesMeta.JP);
+    expect(area).toMatchObject({ level: 'country', iso2: 'JP', boundaryDate: '2024' });
+    expect(area.disputed).toBe(false);
+
+    const gEv = globalEventFromCanonical({
+      id: 'ev-1',
+      category: 'seismic',
+      title: 'Test Quake',
+      status: 'ongoing',
+      confidence: 'high',
+      severity: 70,
+      lat: 35,
+      lon: 139,
+      radiusKm: 50,
+      regionLabel: 'Japan',
+      firstObservedAt: '2026-12-07T01:00:00Z',
+      lastUpdatedAt: '2026-12-07T01:05:00Z',
+      sourceIds: ['usgs_quakes'],
+      epistemicKind: 'observation',
+      freshness: 'near_realtime',
+      evidenceIds: ['E-1'],
+      uncertainties: [],
+      metrics: {},
+    });
+    expect(gEv.epistemicKind).toBe('direct_observation');
   });
 
   it('documents every platform dataset with publisher, license, cadence, limitations, and interactive filters on #/sources', async () => {
@@ -1009,13 +1019,11 @@ describe('Source Registry & Backend Security Boundaries', () => {
     );
     expect(rows[0].track.callsign).toBe('NEAR');
     expect(rows[0].distKm).toBeLessThan(rows[1].distKm);
-
-    const transSrc = fs.readFileSync(path.join(ROOT, 'src/ui/TransportView.ts'), 'utf8');
-    expect(transSrc).not.toContain('mobAirScopeCanvas');
-    expect(transSrc).toContain('Outside Baltic AIS coverage');
+    const mobSvc = fs.readFileSync(path.join(ROOT, 'src/services/mobilityService.ts'), 'utf8');
+    expect(mobSvc).toContain('Outside Baltic AIS coverage');
   });
 
-  it('assesses NOAA geomagnetic scales accurately and preserves Sentinel-2 attribution + NASA DONKI 429 isolation in SpaceView', () => {
+  it('assesses NOAA geomagnetic scales accurately and verifies Space city coverage array', () => {
     expect(assessGeomagneticScale(2.3)).toMatchObject({ scaleCode: 'Quiet', riskLevel: 'quiet' });
     expect(assessGeomagneticScale(4.2)).toMatchObject({ scaleCode: 'G0', riskLevel: 'active' });
     expect(assessGeomagneticScale(5.5)).toMatchObject({ scaleCode: 'G1', riskLevel: 'storm' });
@@ -1023,27 +1031,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(assessGeomagneticScale(null)).toMatchObject({ scaleCode: 'Unavailable' });
 
     expect(WORLD_SPACE_CITIES.length).toBeGreaterThanOrEqual(6);
-
-    const spaceSrc = fs.readFileSync(path.join(ROOT, 'src/ui/SpaceView.ts'), 'utf8');
-    expect(spaceSrc).toContain('ESA Copernicus Open / AWS Element84 STAC');
-    expect(spaceSrc).toContain('10m nominal RGB preview');
-    expect(spaceSrc).toContain('spaceDonkiNotice');
-    expect(spaceSrc).toContain('Cloud limit:');
   });
 
-  it('normalizes arXiv URLs to HTTPS and preserves DNS/ASN honesty + geo independence in NetworkView', () => {
+  it('normalizes arXiv URLs to HTTPS cleanly in extracted networkService', () => {
     expect(normalizeArxivHttpsUrl('http://arxiv.org/abs/2612.01234')).toBe('https://arxiv.org/abs/2612.01234');
     expect(normalizeArxivHttpsUrl('https://arxiv.org/abs/2612.01234')).toBe('https://arxiv.org/abs/2612.01234');
     expect(normalizeArxivHttpsUrl('javascript:alert(1)')).toBe('https://arxiv.org/');
-
-    const netSrc = fs.readFileSync(path.join(ROOT, 'src/ui/NetworkView.ts'), 'utf8');
-    expect(netSrc).toContain('DNS Resolution &amp; Selected Country Peering Context — Not a physical packet trace');
-    expect(netSrc).toContain('netLimitationsBanner');
-    expect(netSrc).toContain('netUsageDisclaimer');
-    expect(netSrc).toContain('Unauthorized scanning or exploitation is prohibited');
-    // Zero India or NIXI assumptions anywhere in NetworkView
-    expect(netSrc).not.toContain('NIXI');
-    expect(netSrc).not.toContain('Mumbai');
   });
 
   it('maintains audited verified camera registry without YouTube embeds or broad SSRF proxy bypasses', async () => {
@@ -1173,11 +1166,6 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(formatCameraMediaSrc(sampleCams[0])).toBe(
       '/api/cam?url=https%3A%2F%2Fs3-eu-west-1.amazonaws.com%2Fjamcams.tfl.gov.uk%2F00001.07450.mp4',
     );
-
-    const camSrc = fs.readFileSync(path.join(ROOT, 'src/ui/CamerasView.ts'), 'utf8');
-    expect(camSrc).not.toMatch(/COCO-SSD|MobileNet|Sobel|Optical Flow|core\/vision|ytlive/i);
-    expect(camSrc).not.toMatch(/^import Hls from 'hls\.js'/m);
-    expect(camSrc).toContain("import('hls.js')");
   });
 
   it('evaluates quiet watch rules with deduplication, respects paused zero-polling state, and persists matches cleanly', () => {
@@ -1324,25 +1312,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
         notes: '',
       }),
     ) as { schema: string; scope: { timeWindowHours: number }; evidence: Array<{ id: string }> };
-    expect(parsedJson.schema).toBe('reticle-cited-brief-v2');
+    expect(parsedJson.schema).toBe('lattice-cited-brief-v2');
     expect(parsedJson.scope.timeWindowHours).toBe(24);
     expect(parsedJson.evidence[0].id).toBe('E-1');
   });
 
-  it('keeps TechnicalToolsPanel collapsed by default and preserves deterministic physics and DEM failure disclosure', () => {
-    const panel = new TechnicalToolsPanel({
-      onSelectGraphNode: () => {},
-      onStartPickRf: () => {},
-      onComputeRfProfile: async () => {},
-    });
-    expect(panel.getIsOpen()).toBe(false);
-
-    const techSrc = fs.readFileSync(path.join(ROOT, 'src/ui/TechnicalToolsPanel.ts'), 'utf8');
-    expect(techSrc).toContain('technicalToolsPanel');
-    expect(techSrc).toContain('rfDemErrorNotice');
-    expect(techSrc).toContain('k=4/3 refractivity');
-    expect(techSrc).toContain('9 &mu;m pixel pitch');
-
+  it('preserves deterministic Wadati and Optical GSD physics calculations', () => {
     const w = solveWadatiSeismicDistance({ tsMinusTpSec: 10 });
     expect(w.hypocentralDistKm).toBeGreaterThan(80);
     expect(w.hypocentralDistKm).toBeLessThan(95);
@@ -1363,6 +1338,147 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(limits).toContain('Baltic AIS Envelope');
     expect(limits).toContain('Outside Baltic AIS coverage');
     expect(changelog).toContain('Stage 7');
+  });
+
+  it('Step L3: Obsidia Cartographica shell tokens, 5 environments, and 13 perspectives stay coherent', () => {
+    expect(LATTICE_ENVIRONMENTS.map((e) => e.id)).toEqual([
+      'explore',
+      'investigate',
+      'compare',
+      'monitor',
+      'saved',
+    ]);
+    expect(LATTICE_PERSPECTIVES).toHaveLength(13);
+    expect(getPerspectiveDef('global_overview').label).toBe('Global Overview');
+    expect(getPerspectiveDef('public_cameras').label).toBe('Public Cameras & Webcams');
+
+    const tokensCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-tokens.css'), 'utf8');
+    const shellCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-shell.css'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+
+    expect(tokensCss).toContain('[data-theme="light"]');
+    expect(tokensCss).toContain('--tone-observed');
+    expect(tokensCss).toContain(':focus-visible');
+    expect(tokensCss).toContain('prefers-reduced-motion');
+    expect(tokensCss.toLowerCase()).not.toContain('#00f5ff');
+
+    expect(shellCss).toContain('.lattice-shell');
+    expect(shellCss).toContain('@media (max-width: 900px)');
+    expect(shellTs).not.toContain('Legacy UI');
+    expect(shellTs).not.toContain('Step L2');
+  });
+
+  it('Step L5: CommandPalette, full-bleed spatial rails, monochrome switches, and tick-ruler chronology compile cleanly', () => {
+    const cmdTs = fs.readFileSync(path.join(ROOT, 'src/components/CommandPalette.ts'), 'utf8');
+    const shellCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-shell.css'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+
+    expect(cmdTs).toContain('buildRankedSearchResults');
+    expect(cmdTs).toContain('ArrowDown');
+    expect(cmdTs).toContain('Escape');
+    expect(shellCss).toContain('.ruler-track');
+    expect(shellCss).toContain('.switch-track');
+    expect(shellCss).toContain('.mono-range');
+    expect(shellCss).toContain('.cmd-dialog');
+    expect(shellTs).toContain('onTimelineScrub');
+    expect(shellTs).not.toContain('accent-color:var(--accent-primary);');
+  });
+
+  it('Step L6: EntityInspector adapts across all 4 sections without faking live video on still cameras', () => {
+    const camCtx = {
+      allCities: [],
+      allPlants: [],
+      allChokepoints: [],
+      allEvents: [],
+      allCameras: [],
+    };
+    const camView = renderEntityInspectorTab(
+      {
+        kind: 'camera',
+        camera: {
+          id: 'cam-1',
+          label: 'Port Road Still #1',
+          region: 'Rotterdam',
+          countryIso2: 'NL',
+          countryName: 'Netherlands',
+          lat: 51.92,
+          lon: 4.48,
+          category: 'Road/Traffic',
+          purposeNote: 'Traffic overview',
+          operator: 'Municipal Open Portal',
+          officialSourceUrl: 'https://example.org',
+          licenseTerms: 'Open Data',
+          accessMethod: 'direct_https',
+          format: 'jpg',
+          streamUrl: 'https://example.org/cam.jpg',
+          corsPlayable: true,
+          status: 'verified_working',
+          lastCheckedAt: '2026-12-07T12:00:00Z',
+        },
+      },
+      'overview',
+      camCtx,
+    );
+    expect(camView.html).toContain('Periodically refreshed public image (not live video)');
+    expect(camView.html).not.toContain('LIVE STREAM');
+
+    const countryCtx = {
+      allCities: [{ name: 'Amsterdam', iso2: 'NL', country: 'Netherlands', pop: 1031000, lat: 52.35, lon: 4.91 }],
+      allPlants: [['Eems', 'NLD', 'Gas', 2465, 53.44, 6.85, ''] as [string, string, string, number, number, number, string]],
+      allChokepoints: [{ portid: 'cp-dover', name: 'Dover Strait', country: 'UK/FR', lat: 51.05, lon: 1.45 }],
+      allEvents: [],
+      allCameras: [],
+    };
+    const linksView = renderEntityInspectorTab(
+      { kind: 'country', lat: 52.37, lon: 4.89, meta: { iso2: 'NL', iso3: 'NLD', numCode: '528', name: 'Netherlands', region: 'Europe', subregion: 'Western Europe', capital: 'Amsterdam', lat: 52.37, lon: 4.89, incomeLevel: 'High income', camCount: 6 } },
+      'relationships',
+      countryCtx,
+    );
+    expect(linksView.html).toContain('Spatial dependency graph');
+    expect(linksView.html).toContain('<svg');
+    expect(linksView.jumpTargets.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it('Step L7: Compare, Monitor, SavedWork modules and Camera filter options compile cleanly without 0-for-missing gaps', () => {
+    const cmpTs = fs.readFileSync(path.join(ROOT, 'src/components/CompareView.ts'), 'utf8');
+    const monTs = fs.readFileSync(path.join(ROOT, 'src/components/MonitorView.ts'), 'utf8');
+    const savTs = fs.readFileSync(path.join(ROOT, 'src/components/SavedWorkView.ts'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+
+    expect(cmpTs).toContain('buildComparativeMatrix');
+    expect(cmpTs).toContain('serializeComparisonCsv');
+    expect(cmpTs).toContain('No data');
+    expect(monTs).toContain('summarizeActiveWatches');
+    expect(monTs).toContain('paused');
+    expect(savTs).toContain('solvePhotogrammetryGsd');
+    expect(savTs).toContain('lattice_saved_views');
+    expect(shellTs).toContain('camCatFilterSel');
+    expect(shellTs).toContain('Audited public cameras');
+  });
+
+  it('Step L8: InvestigateWorkbench, live recon actions, orbital tick, radar stepping & XSS safeguards verify cleanly', () => {
+    const invTs = fs.readFileSync(path.join(ROOT, 'src/components/InvestigateView.ts'), 'utf8');
+    const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    const perspTs = fs.readFileSync(path.join(ROOT, 'src/services/perspectiveController.ts'), 'utf8');
+    const mainTs = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
+
+    expect(invTs).toContain('fetchDohAndAsn');
+    expect(invTs).toContain('fetchElevationPath');
+    expect(invTs).toContain('fetchMetars');
+    expect(invTs).toContain('escapeHtml(');
+
+    expect(inspTs).toContain('btnScanAirspace');
+    expect(inspTs).toContain('btnFetchStac');
+    expect(inspTs).toContain('btnRefreshCamera');
+    expect(inspTs).toContain("ent.kind === 'flight'");
+    expect(inspTs).toContain("ent.kind === 'sat'");
+    expect(inspTs).toContain('NEXT ORBITAL PASSES');
+
+    expect(perspTs).toContain('stepOrbitalPropagation');
+    expect(perspTs).toContain('stepRadarAnimationFrame');
+    expect(perspTs).toContain('refreshAirspaceAt');
+    expect(mainTs).toContain('detectGnssIntegrityZones');
+    expect(mainTs).toContain('findOverpasses');
   });
 });
 

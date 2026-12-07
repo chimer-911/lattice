@@ -1,32 +1,30 @@
-# RETICLE — Global Open Telemetry, Place Intelligence & Verification Environment
+# LATTICE — Global Spatial Intelligence Environment
 
-RETICLE brings together verified public hazard feeds, macroeconomic statistics, atmospheric/climate series, airspace & maritime observations, space weather & Copernicus imagery catalogs, network routing context, and audited public camera portals — presented cleanly on desktop and mobile with strict source attribution.
+LATTICE is a full-bleed spatial intelligence environment built on **MapLibre GL JS v5** and **deck.gl** (`Obsidia Cartographica` dark and daylight themes). Geography is the primary canvas: every country, city, maritime chokepoint, generation facility, hazard event, orbital pass, and audited agency camera is anchored spatially with explicit source provenance.
 
-## Core Design Principles
-- **Worldwide Neutrality:** No hardcoded country defaults; every geographically scoped view provides an independent global country/territory selector (~249 ISO entities).
-- **Epistemic Transparency:** Direct sensor observations (`USGS`, `EMSC`, `NOAA SWPC`, `OpenSky/ADS-B`), official agency bulletins (`UN GDACS`, `NASA EONET`, `CISA KEV`), model estimates (`Open-Meteo ERA5`, `SGP4`), historical series (`World Bank`, `UN Comtrade`), and media reports (`GDELT v2`) are labeled and separated cleanly.
-- **Audited Public Cameras (`scripts/audit_cameras.mjs`):** Includes only documented official transport, road-weather, harbour, and municipal camera portals with explicit operator attribution, terms links, and probed status (`public/data/cameras_verified.json`). Unverified community streams and YouTube scrapes are excluded; countries without open portals show honest coverage notices.
-- **Lazy Visualization & Mobile Performance:** Initial startup paints without WebGL overhead; `MapLibre` / `deck.gl` and `hls.js` load strictly on demand.
+## Working Environments & Real-Time Capabilities
+- **Explore:** Full-bleed interactive globe & flat projection (`Atlas`, `Sat`, `Relief`, `Night`), 13 analytical perspectives, tick-ruler chronology scrubber (`24h / 7d / 30d`), dynamic solar terminator, pan-and-scan civil ADS-B tracks, 2-second Keplerian J2 orbital propagation (`CelesTrak`), Play/Pause RainViewer precipitation radar loops, clickable aircraft/satellites/buoys/AIS vessels, Shift+Click / `Probe` coordinate inspection, live Open-Meteo weather + CAMS AQI + DEM elevation, on-demand Sentinel-2 optical STAC footprints, and audited public camera periodic snapshots.
+- **Investigate:** Multi-domain real-time diagnostics workbench featuring NOAA SWPC solar wind / Kp telemetry, macro benchmarks (`Yahoo/FRED/ECB`), CISA KEV advisories, Cloudflare 1.1.1.1 DoH DNS + RIPE/BGPView ASN lookup, CAIDA IODA network outage checks, 16-point Open-Meteo DEM terrain elevation transects, and live airport NOAA METAR boards.
+- **Compare:** Unit-checked side-by-side country & city comparative matrices (`World Bank`, `UN Comtrade`, `WRI`, `PeeringDB`), missing-data transparency (`No data` / `Unavailable` instead of `0`), great-circle globe links, CSV export, and Saved Work persistence.
+- **Monitor:** Client-persisted (`localStorage`) watch rules evaluated deterministically against loaded observations with Mute/Resume zero-polling states and one-click globe inspection jumps.
+- **Saved Work:** Cross-reload persistent viewpoint & comparison workspace with editable field notes, deterministic WGS-84 geodesic distance, and Nadir Optical GSD calculators.
 
-## Project Structure
-- `api/_handlers.mjs`, `api/_registry.mjs` — Serverless proxy endpoints, upstream backoff/cooldown handling, 23-provider registry, and strict SSRF allowlisted public camera media proxy.
-- `src/core/` — Pure spatial math, orbital SGP4 propagation, event deduplication, provenance model (`sanitizeExternalUrl`, canonical epistemic metadata), and deterministic analytics.
-- `src/data/` — IndexedDB/LRU cache and gateway with scoped request cancellation (`AbortController`).
-- `src/ui/` — Modular route views (`HomeView`, `PlaceView`, `SourcesView`, `EventsView`, `CompareView`, `TransportView`, `SpaceView`, `NetworkView`, `CamerasView`, `MonitorView`, `BriefsView`, `TechnicalToolsPanel`).
-- `scripts/audit_cameras.mjs` — Provenance & HTTP health auditor generating `public/data/cameras_verified.json`.
-- `docs/LIMITATIONS.md`, `docs/CHANGELOG.md` — Detailed coverage boundaries, assumptions, and rebuild history.
+## Audited Upstream Architecture (`23` Registered Providers)
+- `api/_handlers.mjs`, `api/_registry.mjs` — Serverless proxy layer with upstream `429` backoff/cooldown isolation, full provider limitations registry (`Sources` modal), and strict SSRF allowlist on public agency camera snapshots (`/api/cam`).
+- `src/core/` — Pure orbital propagation (`SGP4`/J2), solar terminator astronomy, great-circle geometry, event deduplication (`USGS` + `EMSC`), GNSS interference detection (`NACp <= 4`), and conceptual entity validation.
+- `scripts/audit_cameras.mjs` — Audits public agency camera catalogs into `public/data/cameras_verified.json`.
 
-## Development & Verification
+## Verification & Build
 ```bash
-# Run unit and schema verification tests (Vitest)
+# Run unit & schema test suite (Vitest)
 npm test
 
-# Type-check (tsc --noEmit) and build production bundle (Vite)
+# TypeScript strict check + Vite production build
 npm run build
 
-# Re-run HTTP health & provenance audit against public camera agencies
+# Audit verified public agency cameras
 npm run audit:cameras
 
-# Start production preview / local server
+# Local production preview
 npm run preview
 ```
