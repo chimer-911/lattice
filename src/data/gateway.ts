@@ -898,3 +898,67 @@ export async function fetchTacticalRecon(lat: number, lon: number, signal?: Abor
   );
   return res?.data || res;
 }
+
+export interface ThreatFusionPayload {
+  source: string;
+  fetchedAt: string;
+  advisories: {
+    level4Count: number;
+    level3Count: number;
+    highRisk: Array<{ country: string; level: number; title: string; updated: string; link: string }>;
+  };
+  interpol: {
+    unTotal: number;
+    redTotal: number;
+    notices: Array<{ kind: 'UN' | 'RED'; entityId: string; name: string; nationalities: string[]; dob: string; thumb: string; detailUrl: string }>;
+  };
+  milEw: {
+    totalActive: number;
+    ewDegradedCount: number;
+    hotspots: Array<{ flight: string; type: string; lat: number; lon: number; nic: number | null; nacp: number | null }>;
+  };
+  milSats: {
+    totalTracked: number;
+    satellites: Array<{ name: string; noradId: number; inclinationDeg: number; meanMotion: number; omm: Record<string, unknown> }>;
+  };
+  securityWire: Array<{ title: string; link: string; pubDate: string; source: string; tsMs: number }>;
+  cyberC2Count: number;
+  marketContagion: Array<{ sym: string; price: number; chgPct: number }>;
+}
+
+export async function fetchThreatFusion(signal?: AbortSignal): Promise<ThreatFusionPayload> {
+  const res = await jsonGet<{ data?: ThreatFusionPayload } & ThreatFusionPayload>('/api/v1/threat_fusion', 10000, signal);
+  return res?.data || res;
+}
+
+export interface InterpolScreenResult {
+  query: string;
+  unTotal: number;
+  redTotal: number;
+  results: Array<{ kind: 'UN' | 'RED'; entityId: string; name: string; nationalities: string[]; dob: string; thumb: string; selfUrl: string }>;
+}
+
+export async function searchInterpolNotices(q: string, nat = '', mode: 'both' | 'un' | 'red' = 'both', signal?: AbortSignal): Promise<InterpolScreenResult> {
+  const qs = new URLSearchParams({ q, nat, mode });
+  const res = await jsonGet<{ data?: InterpolScreenResult } & InterpolScreenResult>(`/api/v1/interpol_screen?${qs.toString()}`, 8000, signal);
+  return res?.data || res;
+}
+
+export interface CountrySecurityBrief {
+  country: string;
+  ukAlertStatus: string[];
+  ukChangeDescription: string;
+  ukUpdatedAt: string | null;
+  usAdvisoryTitle: string | null;
+  usAdvisoryLink: string | null;
+  usAdvisoryUpdated: string | null;
+}
+
+export async function fetchCountrySecurityBrief(country: string, signal?: AbortSignal): Promise<CountrySecurityBrief> {
+  const res = await jsonGet<{ data?: CountrySecurityBrief } & CountrySecurityBrief>(
+    `/api/v1/country_security?country=${encodeURIComponent(country)}`,
+    7500,
+    signal,
+  );
+  return res?.data || res;
+}

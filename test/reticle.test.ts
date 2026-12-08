@@ -1353,6 +1353,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
       'compare',
       'markets',
       'monitor',
+      'threat',
       'saved',
     ]);
     expect(LATTICE_PERSPECTIVES).toHaveLength(13);
@@ -1965,6 +1966,32 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const shellGuard = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
     expect(shellGuard).toContain('existingEnvOverlay');
     expect(shellGuard).toContain('latticeEnvOverlayPlaceholder');
+
+    const threatEng = await import('../src/core/threatEngine');
+    const nowMs = Date.now();
+    const hawkes = threatEng.computeHawkesThreatProcess([nowMs - 3600000, nowMs - 7200000, nowMs - 14400000], nowMs);
+    expect(hawkes.probEvent24hPct).toBeGreaterThan(20);
+    expect(hawkes.probEvent72hPct).toBeGreaterThanOrEqual(hawkes.probEvent24hPct);
+    expect(hawkes.curve24h).toHaveLength(25);
+
+    const bayes = threatEng.computeBayesianThreatPosterior({
+      ewDegradedCount: 28,
+      highMwThermalCount: 14,
+      level4Advisories: 18,
+      milSatsTracked: 35,
+      cyberC2Count: 40,
+      wireVelocity24h: 14,
+    });
+    expect(bayes.score).toBeGreaterThan(50);
+    expect(bayes.contributions).toHaveLength(6);
+
+    const zones = threatEng.detectConvergenceZones([{ lat: 26.5, lon: 56.3 }], [{ lat: 26.5, lon: 56.3, severity: 80 }]);
+    expect(zones[0].ewHits).toBeGreaterThanOrEqual(1);
+
+    const handlersCt = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    expect(handlersCt).toContain("type === 'threat_fusion'");
+    expect(handlersCt).toContain("type === 'interpol_screen'");
+    expect(handlersCt).toContain("type === 'country_security'");
   });
 });
 

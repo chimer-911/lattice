@@ -22,6 +22,7 @@ export type LatticeEnvironmentId =
   | 'compare'
   | 'markets'
   | 'monitor'
+  | 'threat'
   | 'saved';
 
 export type LatticePerspectiveId =

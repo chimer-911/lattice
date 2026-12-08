@@ -2038,6 +2038,197 @@ export async function handleIntelProxy(req, res) {
       }, 60);
     }
 
+    if (type === 'threat_fusion') {
+      const parseRssItems = (xml) => {
+        const items = [];
+        const matches = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
+        for (const raw of matches.slice(0, 18)) {
+          const getTag = (t) => {
+            const m = raw.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)<\\/${t}>`, 'i'));
+            return m ? m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').trim() : '';
+          };
+          const title = getTag('title');
+          const link = getTag('link');
+          const pubDate = getTag('pubDate');
+          const source = getTag('source') || 'Security Wire';
+          if (title) items.push({ title, link, pubDate, source, tsMs: Date.parse(pubDate) || Date.now() });
+        }
+        return items;
+      };
+
+      const fetchChartSnap = async (sym) => {
+        try {
+          const r = await fetch(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`,
+            { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3000) },
+          );
+          if (!r.ok) return null;
+          const j = await r.json();
+          const m = j?.chart?.result?.[0]?.meta;
+          const price = Number(m?.regularMarketPrice);
+          const prev = Number(m?.chartPreviousClose || m?.previousClose || price);
+          if (!Number.isFinite(price)) return null;
+          return {
+            sym,
+            price: Number(price.toFixed(2)),
+            chgPct: prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : 0,
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const [stateRes, unRes, redRes, milRes, satRes, newsRes, c2Res, mktList] = await Promise.all([
+        fetch('https://cadataapi.state.gov/api/TravelAdvisories', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+        fetch('https://ws-public.interpol.int/notices/v1/un?resultPerPage=12', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://ws-public.interpol.int/notices/v1/red?resultPerPage=8', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://api.adsb.lol/v2/mil', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3800) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=military&FORMAT=json', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4200) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+        fetch('https://news.google.com/rss/search?q=(terrorism+OR+%22terror+attack%22+OR+militant+OR+insurgent+OR+bombing+OR+hostage)+when:2d&hl=en-US&gl=US&ceid=US:en', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.text() : '')).catch(() => ''),
+        fetch('https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+        Promise.all(['LMT', 'RTX', 'BZ=F', 'GC=F', '^VIX'].map(fetchChartSnap)),
+      ]);
+
+      const advisories = Array.isArray(stateRes)
+        ? stateRes
+            .map((a) => {
+              const title = String(a.Title || '');
+              const lvMatch = title.match(/Level\s*(\d)/i);
+              const level = lvMatch ? Number(lvMatch[1]) : 1;
+              return {
+                country: title.split(/\s*-\s*Level/i)[0].trim() || title,
+                level,
+                title,
+                updated: String(a.Updated || a.Published || '').slice(0, 10),
+                link: String(a.Link || ''),
+              };
+            })
+            .filter((x) => x.level >= 3)
+            .sort((a, b) => b.level - a.level)
+        : [];
+
+      const normNotice = (n, kind) => ({
+        kind,
+        entityId: String(n.entity_id || ''),
+        name: [n.forename, n.name].filter(Boolean).join(' ').trim() || 'Subject',
+        nationalities: Array.isArray(n.nationalities) ? n.nationalities : [],
+        dob: String(n.date_of_birth || ''),
+        thumb: n?._links?.thumbnail?.href || '',
+        detailUrl: `https://www.interpol.int/How-we-work/Notices/${kind === 'UN' ? 'UN-Security-Council-Special-Notices' : 'Red-Notices'}/View-Red-Notices#${encodeURIComponent(String(n.entity_id || ''))}`,
+      });
+
+      const unNotices = (unRes?._embedded?.notices || []).map((n) => normNotice(n, 'UN'));
+      const redNotices = (redRes?._embedded?.notices || []).map((n) => normNotice(n, 'RED'));
+
+      const acList = milRes?.ac || [];
+      const ewHotspots = acList
+        .filter((a) => typeof a.lat === 'number' && typeof a.lon === 'number' && ((typeof a.nic === 'number' && a.nic < 7) || (typeof a.nac_p === 'number' && a.nac_p < 8)))
+        .slice(0, 24)
+        .map((a) => ({
+          flight: String(a.flight || a.r || a.hex || 'MIL').trim(),
+          type: String(a.t || 'MIL'),
+          lat: Number(a.lat),
+          lon: Number(a.lon),
+          nic: a.nic ?? null,
+          nacp: a.nac_p ?? null,
+        }));
+
+      const milSats = Array.isArray(satRes)
+        ? satRes.slice(0, 40).map((s) => ({
+            name: String(s.OBJECT_NAME || 'MIL SAT'),
+            noradId: Number(s.NORAD_CAT_ID || 0),
+            inclinationDeg: Number(s.INCLINATION || 0),
+            meanMotion: Number(s.MEAN_MOTION || 14),
+            omm: s,
+          }))
+        : [];
+
+      const wire = parseRssItems(newsRes || '');
+
+      return sendJson(res, 200, {
+        source: 'US State Dept + Interpol UN/Red + adsb.lol Mil EW + CelesTrak Mil OMM + Google Security Wire + Feodo C2 + Yahoo Markets',
+        fetchedAt: new Date().toISOString(),
+        advisories: {
+          level4Count: advisories.filter((a) => a.level === 4).length,
+          level3Count: advisories.filter((a) => a.level === 3).length,
+          highRisk: advisories.slice(0, 45),
+        },
+        interpol: {
+          unTotal: Number(unRes?.total || unNotices.length),
+          redTotal: Number(redRes?.total || redNotices.length),
+          notices: [...unNotices.slice(0, 8), ...redNotices.slice(0, 6)],
+        },
+        milEw: {
+          totalActive: acList.length,
+          ewDegradedCount: ewHotspots.length,
+          hotspots: ewHotspots,
+        },
+        milSats: {
+          totalTracked: Array.isArray(satRes) ? satRes.length : 0,
+          satellites: milSats,
+        },
+        securityWire: wire,
+        cyberC2Count: Array.isArray(c2Res) ? c2Res.length : 0,
+        marketContagion: mktList.filter(Boolean),
+      }, 45);
+    }
+
+    if (type === 'interpol_screen') {
+      const qStr = String(q.q || q.name || '').trim().slice(0, 80);
+      const nat = String(q.nat || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+      const mode = String(q.mode || 'both').toLowerCase();
+      const qs = new URLSearchParams({ resultPerPage: '15' });
+      if (qStr) qs.set('name', qStr);
+      if (nat) qs.set('nationality', nat);
+
+      const fetchUn = mode === 'un' || mode === 'both';
+      const fetchRed = mode === 'red' || mode === 'both';
+      const [unR, redR] = await Promise.all([
+        fetchUn ? fetch(`https://ws-public.interpol.int/notices/v1/un?${qs.toString()}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
+        fetchRed ? fetch(`https://ws-public.interpol.int/notices/v1/red?${qs.toString()}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
+      ]);
+      const norm = (n, kind) => ({
+        kind,
+        entityId: String(n.entity_id || ''),
+        name: [n.forename, n.name].filter(Boolean).join(' ').trim() || 'Subject',
+        nationalities: Array.isArray(n.nationalities) ? n.nationalities : [],
+        dob: String(n.date_of_birth || ''),
+        thumb: n?._links?.thumbnail?.href || '',
+        selfUrl: n?._links?.self?.href || '',
+      });
+      return sendJson(res, 200, {
+        query: qStr || nat || 'latest',
+        unTotal: Number(unR?.total || 0),
+        redTotal: Number(redR?.total || 0),
+        results: [
+          ...(unR?._embedded?.notices || []).map((n) => norm(n, 'UN')),
+          ...(redR?._embedded?.notices || []).map((n) => norm(n, 'RED')),
+        ],
+      }, 30);
+    }
+
+    if (type === 'country_security') {
+      const rawCountry = String(q.country || 'israel').trim().toLowerCase();
+      const slug = rawCountry.replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').slice(0, 60) || 'israel';
+      const [ukR, stR] = await Promise.all([
+        fetch(`https://www.gov.uk/api/content/foreign-travel-advice/${encodeURIComponent(slug)}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4200) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://cadataapi.state.gov/api/TravelAdvisories', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3800) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      ]);
+      const ukDetails = ukR?.details || {};
+      const stateMatch = Array.isArray(stR)
+        ? stR.find((a) => String(a.Title || '').toLowerCase().includes(rawCountry.replace(/-/g, ' ')))
+        : null;
+      return sendJson(res, 200, {
+        country: ukDetails.country?.name || rawCountry,
+        ukAlertStatus: Array.isArray(ukDetails.alert_status) ? ukDetails.alert_status : [],
+        ukChangeDescription: String(ukDetails.change_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 480),
+        ukUpdatedAt: ukR?.public_updated_at || null,
+        usAdvisoryTitle: stateMatch?.Title || null,
+        usAdvisoryLink: stateMatch?.Link || null,
+        usAdvisoryUpdated: stateMatch?.Updated || null,
+      }, 60);
+    }
+
     return sendJson(res, 400, { error: `Unknown intel type: ${type}` }, 0);
   } catch (err) {
     return sendJson(res, 502, { error: err.message, type }, 0);
@@ -2732,6 +2923,9 @@ export async function handleV1Api(req, res) {
     quant_terminal: 'quant_terminal',
     quant_tick: 'quant_tick',
     tactical_recon: 'tactical_recon',
+    threat_fusion: 'threat_fusion',
+    interpol_screen: 'interpol_screen',
+    country_security: 'country_security',
   }[route];
 
   if (mappedType) {

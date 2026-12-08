@@ -20,7 +20,8 @@ export const LATTICE_ENVIRONMENTS: EnvironmentTabDef[] = [
   { id: 'compare', label: 'Compare', shortcut: '3' },
   { id: 'markets', label: 'Markets', shortcut: '4' },
   { id: 'monitor', label: 'Monitor', shortcut: '5' },
-  { id: 'saved', label: 'Saved Work', shortcut: '6' },
+  { id: 'threat', label: 'Counter-Terror', shortcut: '6' },
+  { id: 'saved', label: 'Saved Work', shortcut: '7' },
 ];
 
 export interface LayerToggleItem {
@@ -484,6 +485,7 @@ export class LatticeShell {
               this.state.environment === 'compare' ||
               this.state.environment === 'markets' ||
               this.state.environment === 'monitor' ||
+              this.state.environment === 'threat' ||
               this.state.environment === 'saved'
                 ? existingEnvOverlay
                   ? `<div id="latticeEnvOverlayPlaceholder"></div>`
@@ -652,6 +654,9 @@ export class LatticeShell {
     }
     if (this.state.environment === 'monitor') {
       return `<div class="env-workbench"><h2 style="margin:0 0 6px;font-size:16px;">AI Alert Triage &amp; Action Center</h2><p style="margin:0;color:var(--text-muted);">Loading active watch alerts, first-responder corridors, and external telemetry...</p></div>`;
+    }
+    if (this.state.environment === 'threat') {
+      return `<div class="env-workbench"><h2 style="margin:0 0 6px;font-size:16px;">Counter-Terror &amp; Pre-Incident Multi-Sensor Threat Matrix</h2><p style="margin:0;color:var(--text-muted);">Fusing UN/Interpol designations, GNSS jamming, recon satellites, Hawkes contagion &amp; market stress...</p></div>`;
     }
     return `<h2 style="margin:0 0 6px;font-size:16px;">Saved Views, Briefs &amp; Investigations</h2><p style="margin:0;color:var(--text-muted);">Local client storage ready for saved viewpoints and cited briefs.</p>`;
   }

@@ -33,6 +33,7 @@ import { NewsDropFeed } from './components/NewsDropFeed';
 import { InvestigateWorkspace } from './components/InvestigateView';
 import { CompareWorkspace } from './components/CompareView';
 import { MonitorWorkspace } from './components/MonitorView';
+import { CounterTerrorWorkspace } from './components/CounterTerrorView';
 import { QuantMarketsWorkspace } from './components/QuantMarketsView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { liveSourceToCameraRecord } from './core/liveVideo';
@@ -138,6 +139,7 @@ export async function bootLattice(): Promise<void> {
   const compareWs = new CompareWorkspace();
   const quantMarketsWs = new QuantMarketsWorkspace();
   const monitorWs = new MonitorWorkspace();
+  const counterTerrorWs = new CounterTerrorWorkspace();
   const savedWs = new SavedWorkWorkspace();
 
   const VIBGYOR_PALETTE = ['#ff4fa3', '#22e58b', '#facc15', '#a855f7', '#fb923c'];
@@ -172,6 +174,7 @@ export async function bootLattice(): Promise<void> {
   const renderActiveEnvironment = async () => {
     const env = shell.getState().environment;
     if (env !== 'markets') quantMarketsWs.stopLiveStream();
+    if (env !== 'threat') counterTerrorWs.stopTimers();
     const overlay = shell.getEnvironmentOverlay();
     if (!overlay) return;
 
@@ -308,6 +311,53 @@ export async function bootLattice(): Promise<void> {
           }
         },
       );
+    } else if (env === 'threat') {
+      const ctCallbacks = {
+        onFlyTo: (lat: number, lon: number, label: string) => {
+          shell.setState({ environment: 'explore', mobilePane: 'map' });
+          globe?.flyTo(lat, lon, 4.4, 20);
+          selectEntity({ kind: 'coord', label, lat, lon });
+          window.setTimeout(() => globe?.resize(), 40);
+        },
+        onPlotHotspots: (hotspots: Array<{ lat: number; lon: number; label: string; severity: number }>) => {
+          shell.setState({ environment: 'explore', perspective: 'events_crises', mobilePane: 'map' });
+          const nowIso = new Date().toISOString();
+          const threatEvents = hotspots.map((h, idx) => ({
+            id: `ct-hotspot-${idx}`,
+            title: h.label,
+            category: 'geopolitics' as const,
+            status: 'advisory' as const,
+            severity: h.severity,
+            confidence: 'high' as const,
+            epistemicKind: 'derived_calc' as const,
+            freshness: 'near_realtime' as const,
+            firstObservedAt: nowIso,
+            lastUpdatedAt: nowIso,
+            lat: h.lat,
+            lon: h.lon,
+            radiusKm: 220,
+            regionLabel: h.label,
+            sourceIds: ['lattice_threat_fusion'],
+            evidenceIds: [],
+            uncertainties: ['Derived multi-sensor convergence score'],
+            metrics: { threatScore: h.severity },
+          }));
+          globe?.updateState({ layers: { events: true }, data: { events: [...feedCache.allEvents, ...threatEvents] } });
+          if (hotspots[0]) globe?.flyTo(hotspots[0].lat, hotspots[0].lon, 2.8, 16);
+          window.setTimeout(() => globe?.resize(), 40);
+        },
+        onJumpToMarkets: () => {
+          shell.setState({ environment: 'markets', mobilePane: 'map' });
+          void renderActiveEnvironment();
+        },
+      };
+      counterTerrorWs.renderInto(overlay, feedCache.allEvents, ctCallbacks);
+      await counterTerrorWs.loadData(false, () => {
+        if (shell.getState().environment === 'threat') {
+          const freshOverlay = shell.getEnvironmentOverlay();
+          if (freshOverlay) counterTerrorWs.renderInto(freshOverlay, feedCache.allEvents, ctCallbacks);
+        }
+      });
     } else if (env === 'saved') {
       savedWs.renderInto(overlay, (item) => {
         shell.setState({
