@@ -1960,33 +1960,47 @@ export async function handleIntelProxy(req, res) {
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         return sendJson(res, 400, { error: 'lat and lon required for tactical_recon' }, 0);
       }
-      const ua = { 'User-Agent': 'LatticeOSINT/2.0 (tactical@lattice-osint.dev)' };
-      const ovQuery = `[out:json][timeout:4];(node(around:6000,${lat.toFixed(4)},${lon.toFixed(4)})["amenity"~"police|hospital|fire_station"];node(around:8000,${lat.toFixed(4)},${lon.toFixed(4)})["power"="substation"];node(around:12000,${lat.toFixed(4)},${lon.toFixed(4)})["aeroway"~"aerodrome|helipad"];);out center 18;`;
+      const ua = { 'User-Agent': 'LatticeOSINT/2.0 (ops@lattice-osint.dev)' };
+      const ovQuery = `[out:json][timeout:4];(node(around:6000,${lat.toFixed(4)},${lon.toFixed(4)})["amenity"~"police|hospital|fire_station"];node(around:10000,${lat.toFixed(4)},${lon.toFixed(4)})["aeroway"~"aerodrome|helipad"];);out center 18;`;
 
-      const [wxR, adsbR, ovR, revR, wikiR] = await Promise.all([
+      const [wxR, metR, adsbLolR, adsbFiR, ovKumiR, arcPoiR, revR, wikiR] = await Promise.all([
         fetch(
           `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m,weather_code&hourly=visibility,precipitation_probability&forecast_days=1`,
-          { signal: AbortSignal.timeout(4500) },
+          { headers: ua, signal: AbortSignal.timeout(4000) },
         ).catch(() => null),
-        fetch(`https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/45`, { headers: ua, signal: AbortSignal.timeout(4500) }).catch(() => null),
-        fetch('https://overpass-api.de/api/interpreter', {
+        fetch(
+          `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`,
+          { headers: ua, signal: AbortSignal.timeout(3800) },
+        ).catch(() => null),
+        fetch(`https://api.adsb.lol/v2/point/${lat.toFixed(3)}/${lon.toFixed(3)}/80`, { headers: ua, signal: AbortSignal.timeout(3800) }).catch(() => null),
+        fetch(`https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/60`, { headers: ua, signal: AbortSignal.timeout(3500) }).catch(() => null),
+        fetch('https://overpass.kumi.systems/api/interpreter', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...ua },
           body: `data=${encodeURIComponent(ovQuery)}`,
-          signal: AbortSignal.timeout(4800),
+          signal: AbortSignal.timeout(4200),
         }).catch(() => null),
-        fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=jsonv2`, { headers: ua, signal: AbortSignal.timeout(4000) }).catch(() => null),
-        fetch(`https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(4)}|${lon.toFixed(4)}&gsradius=4000&gslimit=4&format=json`, { headers: ua, signal: AbortSignal.timeout(4000) }).catch(() => null),
+        fetch(
+          `https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates?f=json&category=${encodeURIComponent('Hospital,Police Station,Fire Station,Airport')}&location=${lon.toFixed(4)},${lat.toFixed(4)}&distance=20000&maxLocations=14&outFields=Match_addr,Type,PlaceName`,
+          { signal: AbortSignal.timeout(4000) },
+        ).catch(() => null),
+        fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=jsonv2`, { headers: ua, signal: AbortSignal.timeout(3500) }).catch(() => null),
+        fetch(`https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(4)}|${lon.toFixed(4)}&gsradius=5000&gslimit=4&format=json`, { headers: ua, signal: AbortSignal.timeout(3500) }).catch(() => null),
       ]);
 
       const wxJ = wxR?.ok ? await wxR.json().catch(() => null) : null;
-      const adsbJ = adsbR?.ok ? await adsbR.json().catch(() => null) : null;
-      const ovJ = ovR?.ok ? await ovR.json().catch(() => null) : null;
+      const metJ = metR?.ok ? await metR.json().catch(() => null) : null;
+      const lolJ = adsbLolR?.ok ? await adsbLolR.json().catch(() => null) : null;
+      const fiJ = adsbFiR?.ok ? await adsbFiR.json().catch(() => null) : null;
+      const ovJ = ovKumiR?.ok ? await ovKumiR.json().catch(() => null) : null;
+      const arcPoiJ = arcPoiR?.ok ? await arcPoiR.json().catch(() => null) : null;
       const revJ = revR?.ok ? await revR.json().catch(() => null) : null;
       const wikiJ = wikiR?.ok ? await wikiR.json().catch(() => null) : null;
 
       const curW = wxJ?.current || {};
-      const aircraft = (adsbJ?.ac || adsbJ?.aircraft || []).slice(0, 12).map((a) => ({
+      const metInst = metJ?.properties?.timeseries?.[0]?.data?.instant?.details || {};
+      const rawAc = (lolJ?.ac?.length ? lolJ.ac : fiJ?.ac || fiJ?.aircraft || []);
+      const aircraft = rawAc.slice(0, 14).map((a) => ({
         hex: a.hex || '',
         flight: String(a.flight || a.r || a.hex || 'AIR').trim(),
         typeCode: a.t || 'UNK',
@@ -2003,33 +2017,50 @@ export async function handleIntelProxy(req, res) {
         return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
       };
 
-      const pois = (ovJ?.elements || []).slice(0, 16).map((el) => {
+      const pois = [];
+      for (const el of ovJ?.elements || []) {
         const tags = el.tags || {};
         const kind = tags.amenity || tags.power || tags.aeroway || 'facility';
-        return {
+        pois.push({
           name: tags.name || `${kind.toUpperCase()} Node`,
           kind,
           distKm: Number(haversineKmSrv(lat, lon, el.lat, el.lon).toFixed(2)),
-        };
-      }).sort((a, b) => a.distKm - b.distKm);
+        });
+      }
+      for (const c of arcPoiJ?.candidates || []) {
+        const pLat = Number(c.location?.y);
+        const pLon = Number(c.location?.x);
+        if (!Number.isFinite(pLat) || !Number.isFinite(pLon)) continue;
+        const rawType = String(c.attributes?.Type || '').toLowerCase();
+        const kind = rawType.includes('police') ? 'police' : rawType.includes('hospital') ? 'hospital' : rawType.includes('fire') ? 'fire_station' : rawType.includes('airport') ? 'aerodrome' : rawType || 'facility';
+        const nm = String(c.attributes?.PlaceName || c.address || `${kind.toUpperCase()} Hub`).trim();
+        if (!pois.some((x) => x.name.toLowerCase() === nm.toLowerCase())) {
+          pois.push({
+            name: nm,
+            kind,
+            distKm: Number(haversineKmSrv(lat, lon, pLat, pLon).toFixed(2)),
+          });
+        }
+      }
+      pois.sort((a, b) => a.distKm - b.distKm);
 
       return sendJson(res, 200, {
-        source: 'Open-Meteo Nowcast + adsb.fi + OSM Overpass + Nominatim Reverse + Wikipedia Geo',
+        source: 'Open-Meteo / MET Norway + adsb.lol + OSM Overpass / ArcGIS Emergency + Wikipedia',
         coords: { lat, lon },
         reverseAddress: revJ?.display_name || null,
         addressParts: revJ?.address || null,
         weatherNowcast: {
-          tempC: curW.temperature_2m ?? null,
-          humidityPct: curW.relative_humidity_2m ?? null,
+          tempC: curW.temperature_2m ?? metInst.air_temperature ?? null,
+          humidityPct: curW.relative_humidity_2m ?? metInst.relative_humidity ?? null,
           precipMm: curW.precipitation ?? null,
-          cloudPct: curW.cloud_cover ?? null,
+          cloudPct: curW.cloud_cover ?? metInst.cloud_area_fraction ?? null,
           visibilityKm: typeof curW.visibility === 'number' ? Number((curW.visibility / 1000).toFixed(1)) : null,
-          windKmh: curW.wind_speed_10m ?? null,
+          windKmh: curW.wind_speed_10m ?? (typeof metInst.wind_speed === 'number' ? Number((metInst.wind_speed * 3.6).toFixed(1)) : null),
           gustsKmh: curW.wind_gusts_10m ?? null,
           precipProbPct: wxJ?.hourly?.precipitation_probability?.[0] ?? null,
         },
         overheadAircraft: aircraft,
-        nearbyInfrastructure: pois,
+        nearbyInfrastructure: pois.slice(0, 18),
         wikiLandmarks: (wikiJ?.query?.geosearch || []).map((w) => ({
           title: w.title,
           distM: Math.round(w.dist || 0),
@@ -2247,18 +2278,33 @@ export async function handleIntelProxy(req, res) {
     }
 
     if (type === 'country_security') {
-      const rawCountry = String(q.country || 'israel').trim().toLowerCase();
-      const slug = rawCountry.replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').slice(0, 60) || 'israel';
+      const isoToCountry = {
+        isr: 'israel', il: 'israel', usa: 'united-states', us: 'united-states', gbr: 'united-kingdom', gb: 'united-kingdom',
+        uk: 'united-kingdom', ind: 'india', in: 'india', ukr: 'ukraine', ua: 'ukraine', rus: 'russia', ru: 'russia',
+        lbn: 'lebanon', lb: 'lebanon', irn: 'iran', ir: 'iran', yem: 'yemen', ye: 'yemen', syr: 'syria', sy: 'syria',
+        irq: 'iraq', iq: 'iraq', pse: 'the-occupied-palestinian-territories', ps: 'the-occupied-palestinian-territories',
+        tur: 'turkey', tr: 'turkey', sau: 'saudi-arabia', sa: 'saudi-arabia', are: 'united-arab-emirates', ae: 'united-arab-emirates',
+        fra: 'france', fr: 'france', deu: 'germany', de: 'germany', jpn: 'japan', jp: 'japan', twn: 'taiwan', tw: 'taiwan',
+        kor: 'south-korea', kr: 'south-korea', pak: 'pakistan', pk: 'pakistan', afg: 'afghanistan', af: 'afghanistan',
+        som: 'somalia', so: 'somalia', sdn: 'sudan', sd: 'sudan', ven: 'venezuela', ve: 'venezuela', hti: 'haiti', ht: 'haiti',
+        egy: 'egypt', eg: 'egypt', jor: 'jordan', jo: 'jordan', chn: 'china', cn: 'china', mmr: 'myanmar', mm: 'myanmar',
+        mli: 'mali', ml: 'mali', bfa: 'burkina-faso', bf: 'burkina-faso', ner: 'niger', ne: 'niger', nga: 'nigeria', ng: 'nigeria',
+        eth: 'ethiopia', et: 'ethiopia', cod: 'democratic-republic-of-the-congo', mex: 'mexico', mx: 'mexico', col: 'colombia', co: 'colombia',
+      };
+      const rawInput = String(q.country || 'israel').trim().toLowerCase();
+      const mapped = isoToCountry[rawInput] || rawInput;
+      const slug = mapped.replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').slice(0, 60) || 'israel';
+      const searchName = mapped.replace(/-/g, ' ');
       const [ukR, stR] = await Promise.all([
         fetch(`https://www.gov.uk/api/content/foreign-travel-advice/${encodeURIComponent(slug)}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4200) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('https://cadataapi.state.gov/api/TravelAdvisories', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3800) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
       ]);
       const ukDetails = ukR?.details || {};
       const stateMatch = Array.isArray(stR)
-        ? stR.find((a) => String(a.Title || '').toLowerCase().includes(rawCountry.replace(/-/g, ' ')))
+        ? stR.find((a) => String(a.Title || '').toLowerCase().includes(searchName))
         : null;
       return sendJson(res, 200, {
-        country: ukDetails.country?.name || rawCountry,
+        country: ukDetails.country?.name || searchName,
         ukAlertStatus: Array.isArray(ukDetails.alert_status) ? ukDetails.alert_status : [],
         ukChangeDescription: String(ukDetails.change_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 480),
         ukUpdatedAt: ukR?.public_updated_at || null,

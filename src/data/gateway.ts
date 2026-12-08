@@ -955,7 +955,15 @@ export async function searchInterpolNotices(q: string, nat = '', signal?: AbortS
 }
 
 export async function geocodePlaceProxy(q: string, signal?: AbortSignal): Promise<{ label: string; lat: number; lon: number; country: string } | null> {
-  const res = await jsonGet<{ data?: { places?: Array<{ label: string; lat: number; lon: number; country?: string }> }; places?: Array<{ label: string; lat: number; lon: number; country?: string }> }>(
+  interface RawPlace {
+    name?: string;
+    label?: string;
+    lat: number;
+    lon: number;
+    country?: string;
+    countryCode?: string;
+  }
+  const res = await jsonGet<{ data?: { places?: RawPlace[] }; places?: RawPlace[] }>(
     `/api/v1/nominatim?q=${encodeURIComponent(q)}`,
     7000,
     signal,
@@ -963,7 +971,14 @@ export async function geocodePlaceProxy(q: string, signal?: AbortSignal): Promis
   const places = res?.data?.places || res?.places || [];
   const p = places[0];
   if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return null;
-  return { label: p.label, lat: p.lat, lon: p.lon, country: p.country || '' };
+  const label = String(p.name || p.label || q).trim();
+  const tailCountry = label.includes(',') ? label.split(',').pop()?.trim() || '' : '';
+  return {
+    label,
+    lat: p.lat,
+    lon: p.lon,
+    country: String(p.country || p.countryCode || tailCountry || '').trim(),
+  };
 }
 
 export interface CountrySecurityBrief {
