@@ -55,6 +55,7 @@ export interface LatticeShellState {
   liveSyncEnabled: boolean;
   probeCoordActive: boolean;
   radarPlaying: boolean;
+  globeSpinning: boolean;
   liveHudNote: string;
   monitorAlertCount: number;
 }
@@ -79,6 +80,7 @@ export interface LatticeShellCallbacks {
   onSyncNow?: () => void;
   onProbeModeChange?: (enabled: boolean) => void;
   onRadarPlayToggle?: (playing: boolean) => void;
+  onGlobeSpinToggle?: (spinning: boolean) => void;
   onReturnWorkspaceHome?: () => void;
   onOpenVideoExplorer?: () => void;
 }
@@ -137,6 +139,7 @@ export class LatticeShell {
       liveSyncEnabled: initial.liveSyncEnabled ?? true,
       probeCoordActive: initial.probeCoordActive ?? false,
       radarPlaying: initial.radarPlaying ?? false,
+      globeSpinning: initial.globeSpinning ?? true,
       liveHudNote: initial.liveHudNote ?? '',
       monitorAlertCount: initial.monitorAlertCount ?? 0,
     };
@@ -209,6 +212,14 @@ export class LatticeShell {
       if (patch.monitorAlertCount !== undefined) {
         const monEl = this.root.querySelector('#latticeMonitorBadge');
         if (monEl) monEl.textContent = this.state.monitorAlertCount > 0 ? ` (${this.state.monitorAlertCount})` : '';
+      }
+      if (patch.globeSpinning !== undefined) {
+        const spinBtn = this.root.querySelector<HTMLButtonElement>('#btnGlobeSpin');
+        if (spinBtn) {
+          spinBtn.classList.toggle('active', this.state.globeSpinning);
+          spinBtn.setAttribute('aria-pressed', String(this.state.globeSpinning));
+          spinBtn.textContent = this.state.globeSpinning ? 'Stop Spin' : 'Rotate Earth';
+        }
       }
       if (patch.timelineCaption !== undefined) {
         const tl = this.root.querySelector('#latticeTimelineCaptionText');
@@ -421,6 +432,9 @@ export class LatticeShell {
               ${existingWireHost ? '<div id="latticeWirePlaceholder"></div>' : '<div id="latticeNewsWireMount" class="news-wire-dock desktop-only"></div>'}
               <div class="map-overlay-top">
                 <div class="map-hud-group">
+                  <button type="button" class="util-btn ${this.state.globeSpinning ? 'active' : ''}" id="btnGlobeSpin" aria-pressed="${this.state.globeSpinning}" title="Toggle continuous Earth rotation">
+                    ${this.state.globeSpinning ? 'Stop Spin' : 'Rotate Earth'}
+                  </button>
                   <div class="map-pill" id="latticeActivePerspBadge">
                     <span class="persp-dot" style="background:${persp.accentColor};" aria-hidden="true"></span>
                     <strong>${escapeHtml(persp.label)}</strong>
@@ -795,6 +809,12 @@ export class LatticeShell {
       const next = !this.state.radarPlaying;
       this.setState({ radarPlaying: next });
       this.callbacks.onRadarPlayToggle?.(next);
+    });
+
+    this.root.querySelector('#btnGlobeSpin')?.addEventListener('click', () => {
+      const next = !this.state.globeSpinning;
+      this.setState({ globeSpinning: next });
+      this.callbacks.onGlobeSpinToggle?.(next);
     });
 
     this.root.querySelector('#camCatFilterSel')?.addEventListener('change', (e) => {

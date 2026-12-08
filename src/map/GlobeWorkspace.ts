@@ -47,6 +47,11 @@ export class GlobeWorkspace {
   private overlay: MapLibreOverlay | null = null;
   private ready = false;
   private perfActive = true;
+  private autoSpin = true;
+  private projectionMode: 'globe' | 'mercator' = 'globe';
+  private spinPauseUntil = 0;
+  private spinUserDragging = false;
+  private spinLastTs = 0;
   private callbacks: GlobeCallbacks;
   private countries: DecodedCountry[] = [];
   private cities: CityFeatureItem[] = [];
@@ -213,6 +218,7 @@ export class GlobeWorkspace {
 
     this.bindMapInteractions();
     this.startPerfMonitor();
+    this.startAutoSpinLoop();
   }
 
   private buildGraticuleGeoJson(): GeoJSON.FeatureCollection {
@@ -417,6 +423,27 @@ export class GlobeWorkspace {
       );
     });
 
+    this.map.on('mousedown', () => {
+      this.spinUserDragging = true;
+    });
+    this.map.on('touchstart', () => {
+      this.spinUserDragging = true;
+    });
+    this.map.on('dragend', () => {
+      this.spinUserDragging = false;
+      this.spinPauseUntil = Date.now() + 2600;
+    });
+    this.map.on('mouseup', () => {
+      this.spinUserDragging = false;
+    });
+    this.map.on('touchend', () => {
+      this.spinUserDragging = false;
+      this.spinPauseUntil = Date.now() + 2600;
+    });
+    this.map.on('wheel', () => {
+      this.spinPauseUntil = Date.now() + 2600;
+    });
+
     this.map.on('move', () => {
       const c = this.map.getCenter();
       const z = this.map.getZoom();
@@ -430,6 +457,52 @@ export class GlobeWorkspace {
         bearing: Math.round((this.map.getBearing() + 360) % 360),
       });
     });
+  }
+
+  setAutoSpin(enabled: boolean): void {
+    this.autoSpin = enabled;
+    if (enabled) {
+      this.spinPauseUntil = 0;
+      this.spinLastTs = performance.now();
+    }
+  }
+
+  isAutoSpinEnabled(): boolean {
+    return this.autoSpin;
+  }
+
+  private startAutoSpinLoop(): void {
+    const degPerSec = 2.4;
+    const step = (now: number) => {
+      requestAnimationFrame(step);
+      if (!this.spinLastTs) {
+        this.spinLastTs = now;
+        return;
+      }
+      const dt = Math.min(0.08, Math.max(0, (now - this.spinLastTs) / 1000));
+      this.spinLastTs = now;
+
+      if (
+        !this.ready ||
+        !this.autoSpin ||
+        this.projectionMode !== 'globe' ||
+        this.spinUserDragging ||
+        document.hidden ||
+        Date.now() < this.spinPauseUntil ||
+        this.map.isEasing() ||
+        this.map.getZoom() > 3.6
+      ) {
+        return;
+      }
+
+      const c = this.map.getCenter();
+      // Earth rotates West -> East on its axis, moving front-facing coordinates Westward under fixed observer
+      let nextLng = c.lng - degPerSec * dt;
+      if (nextLng < -180) nextLng += 360;
+      if (nextLng > 180) nextLng -= 360;
+      this.map.setCenter([nextLng, c.lat]);
+    };
+    requestAnimationFrame(step);
   }
 
   setPerfActive(active: boolean): void {
@@ -526,6 +599,7 @@ export class GlobeWorkspace {
   }
 
   setProjection(mode: 'globe' | 'mercator'): void {
+    this.projectionMode = mode;
     try {
       this.map.setProjection({ type: mode });
     } catch {}
@@ -655,6 +729,7 @@ export class GlobeWorkspace {
   }
 
   flyTo(lat: number, lon: number, zoom = 4.8, pitch = 30): void {
+    this.spinPauseUntil = Date.now() + 1800;
     this.map.flyTo({ center: [lon, lat], zoom, pitch: zoom >= 11 ? 50 : pitch, duration: 1100, essential: true });
   }
 

@@ -1038,6 +1038,7 @@ export async function bootLattice(): Promise<void> {
       onTimeWindowChange: (hours, offsetPct) => applyTimelineWindow(hours, offsetPct),
       onTimelineScrub: (offsetPct, hours) => applyTimelineWindow(hours, offsetPct),
       onProbeModeChange: (enabled) => globe?.setPickCoordinateMode(enabled),
+      onGlobeSpinToggle: (spinning) => globe?.setAutoSpin(spinning),
       onSyncNow: () => void runLivePulseSync(true),
       onResetGlobal: () => {
         destroyActiveHlsPlayer();
