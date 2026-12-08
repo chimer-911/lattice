@@ -1889,7 +1889,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(tacTs).toContain('sobel_edge');
     expect(inspTs).toContain('Multi-Agency Tactical Registry');
     expect(inspTs).toContain('Police Scan');
+    expect(inspTs).not.toContain('Static JPEG/snapshot substitution');
     expect(chartTs).toContain('updateLiveTick');
+
+    const vxTs = fs.readFileSync(path.join(ROOT, 'src/components/VideoExplorerDrawer.ts'), 'utf8');
+    expect(vxTs).toContain('READY · HLS');
+    expect(vxTs).not.toContain('Static JPEG/snapshot substitution');
   });
 });
 

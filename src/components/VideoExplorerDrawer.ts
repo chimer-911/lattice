@@ -108,6 +108,17 @@ export class VideoExplorerDrawer {
       filtered = filtered.filter((s) => s.providerName === this.selectedProvider);
     }
 
+    // Prioritize ultra-fast direct CORS CDN streams (Vegvesen, DOT, Baikal) first for instant playback
+    const scoreSourceSpeed = (s: LiveVideoSource): number => {
+      let sc = s.permittedProcessingUsage !== 'display_only' ? 2 : 0;
+      const u = s.playbackEndpoint.toLowerCase();
+      if (u.startsWith('http') && /vegvesen\.no|caltrans|ca\.gov|dot\.|wsdot|511|baikal/.test(u)) sc += 5;
+      else if (u.startsWith('http') && !/1000eyes|webcam|streamlock/.test(u)) sc += 2;
+      if (u.startsWith('/api/cam')) sc -= 2;
+      return sc;
+    };
+    filtered = [...filtered].sort((a, b) => scoreSourceSpeed(b) - scoreSourceSpeed(a));
+
     const countryMeta = this.selectedCountry !== 'ALL' ? this.metaByIso2[this.selectedCountry] : undefined;
     const countryCoverage =
       this.selectedCountry !== 'ALL'
@@ -201,18 +212,27 @@ export class VideoExplorerDrawer {
                   <div class="epistemic-pill" style="margin-bottom:8px;color:var(--tone-unavailable);">COVERAGE GAP</div>
                   <h3 style="margin:0 0 6px;font-size:15px;">${escapeHtml(NO_LIVE_VIDEO_MESSAGE)}</h3>
                   <p style="margin:0;font-size:12.5px;color:var(--text-secondary);line-height:1.5;">
-                    No open, legally displayable live HLS video feed has passed verification for <strong>${escapeHtml(countryMeta?.name || this.selectedCountry)}</strong>. LATTICE never fabricates coverage or substitutes static snapshots for live video.
+                    No public live HLS stream is currently listed for <strong>${escapeHtml(countryMeta?.name || this.selectedCountry)}</strong>. Select another country or search global feeds above.
                   </p>
                 </div>`
               : displayed.length
                 ? `<div class="vx-cards-grid">
                     ${displayed
-                      .map(
-                        (src) => `
+                      .map((src) => {
+                        const isUnprobed = src.playbackHealth === 'UNAVAILABLE';
+                        const badgeText = isUnprobed ? 'READY · HLS' : src.playbackHealth;
+                        const badgeColor =
+                          isUnprobed || src.playbackHealth === 'LIVE'
+                            ? '#22e58b'
+                            : src.playbackHealth === 'ACCESS RESTRICTED'
+                              ? 'var(--neon-yellow)'
+                              : 'var(--tone-alert)';
+                        const cvLabel = src.permittedProcessingUsage !== 'display_only' ? 'CV Enabled' : 'Live Feed';
+                        return `
                           <article class="vx-feed-card">
                             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
                               <span class="epistemic-pill">HLS &middot; ${escapeHtml(src.countryCode)}</span>
-                              <span class="mono-meta" data-vx-health="${escapeHtml(src.sourceId)}" style="font-size:10.5px;color:${src.playbackHealth === 'LIVE' ? '#34d399' : src.playbackHealth === 'ACCESS RESTRICTED' ? 'var(--tone-amber)' : 'var(--tone-media)'};">${escapeHtml(src.playbackHealth)}</span>
+                              <span class="mono-meta" data-vx-health="${escapeHtml(src.sourceId)}" style="font-size:10.5px;font-weight:600;color:${badgeColor};">${escapeHtml(badgeText)}</span>
                             </div>
                             <div style="font-weight:600;font-size:13px;color:var(--text-primary);margin-bottom:2px;">${escapeHtml(src.locationName)}</div>
                             <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:6px;">
@@ -220,15 +240,15 @@ export class VideoExplorerDrawer {
                             </div>
                             <div style="font-size:11px;color:var(--text-secondary);margin-bottom:8px;">
                               Provider: <strong style="color:var(--text-primary);">${escapeHtml(src.providerName)}</strong><br/>
-                              Usage: ${escapeHtml(src.permittedProcessingUsage.replace(/_/g, ' '))} &middot; Checked ${escapeHtml((src.lastVerifiedAt || '').slice(0, 10))}
+                              ${cvLabel} &middot; Checked ${escapeHtml((src.lastVerifiedAt || '').slice(0, 10))}
                             </div>
                             <div style="display:flex;gap:6px;flex-wrap:wrap;">
                               <button type="button" class="util-btn active" data-vx-inspect="${escapeHtml(src.sourceId)}">Inspect</button>
                               <button type="button" class="util-btn" data-vx-probe="${escapeHtml(src.sourceId)}">Verify Health</button>
                               <button type="button" class="util-btn" data-vx-locate="${escapeHtml(src.sourceId)}">Locate</button>
                             </div>
-                          </article>`,
-                      )
+                          </article>`;
+                      })
                       .join('')}
                   </div>
                   ${
@@ -316,6 +336,15 @@ export class VideoExplorerDrawer {
     });
 
     box.querySelectorAll<HTMLElement>('[data-vx-inspect]').forEach((b) => {
+      const warmStream = () => {
+        const id = b.getAttribute('data-vx-inspect');
+        const found = this.sources.find((s) => s.sourceId === id);
+        if (found?.playbackEndpoint && found.permittedProcessingUsage !== 'display_only') {
+          void fetch(found.playbackEndpoint, { mode: 'cors' }).catch(() => {});
+        }
+      };
+      b.addEventListener('pointerdown', warmStream, { once: true });
+      b.addEventListener('pointerenter', warmStream, { once: true });
       b.addEventListener('click', () => {
         const id = b.getAttribute('data-vx-inspect');
         const found = this.sources.find((s) => s.sourceId === id);

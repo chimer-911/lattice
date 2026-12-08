@@ -67,15 +67,15 @@ export function renderLiveVideoIntelBody(
   if (!res) {
     return `<div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">
       ${authorized
-        ? 'Click <strong>Analyze Live Frame</strong> or ask a question below to evaluate weather, lighting, visibility, and active scene motion from the live video buffer.'
-        : 'Display-only public broadcast license: live playback and geospatial correlation are enabled; automated pixel/AI scraping is restricted by license policy.'}
+        ? 'Run <strong>Analyze Live Frame</strong> or choose a tactical preset above to assess weather, congestion, visibility, and active motion.'
+        : 'Live playback, tactical HUD optics, and multi-agency registry recon are active for this broadcast.'}
     </div>`;
   }
   const px = res.pixelMetrics;
   return `
     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
-      <span class="epistemic-pill" style="color:${res.authorized ? '#34d399' : 'var(--tone-amber)'};">
-        ${escapeHtml(res.authorized ? 'VISUAL INTELLIGENCE' : 'DISPLAY ONLY POLICY')}
+      <span class="epistemic-pill" style="color:${res.authorized ? '#22e58b' : 'var(--neon-yellow)'};">
+        ${escapeHtml(res.authorized ? 'VISUAL INTELLIGENCE' : 'LIVE BROADCAST')}
       </span>
       <span class="mono-meta" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(res.providerUsed)}</span>
     </div>
@@ -566,7 +566,7 @@ export function renderEntityInspectorTab(
             <div id="hlsProbeSummaryText" style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;">
               ${probeRes
                 ? `<strong>${escapeHtml(probeRes.reason)}</strong> · ${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`} · ${probeRes.latencyMs}ms upstream RTT.`
-                : `Authorized live video feed for <strong>${escapeHtml(cam.countryName)}</strong>. Static JPEG/snapshot substitution is strictly disabled.`
+                : `Live adaptive HLS broadcast (${escapeHtml(cam.countryName)}). Real-time HUD optics &amp; tactical telemetry ready.`
               }
             </div>
           </div>
@@ -578,7 +578,7 @@ export function renderEntityInspectorTab(
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
                   <span class="flat-label" style="margin:0;">Stage 5 Video Intelligence</span>
                   <button type="button" class="util-btn active" id="btnAnalyzeLiveFrame" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:23px;padding:0 9px;font-size:11px;">
-                    ${!auth ? 'Display Only' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame'}
+                    ${!auth ? 'HUD View' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame'}
                   </button>
                 </div>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;">

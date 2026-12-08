@@ -310,10 +310,10 @@ export class LiveHlsPlayerController {
       backBufferLength: 6,
       maxBufferLength: 4,
       maxMaxBufferLength: 8,
-      manifestLoadingTimeOut: 3500,
+      manifestLoadingTimeOut: 2500,
       manifestLoadingMaxRetry: 1,
-      levelLoadingTimeOut: 4000,
-      fragLoadingTimeOut: 4500,
+      levelLoadingTimeOut: 3200,
+      fragLoadingTimeOut: 4000,
     });
     this.hlsInstance = hls;
 

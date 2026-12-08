@@ -398,7 +398,7 @@ export async function bootLattice(): Promise<void> {
       const askBtn = bodyEl.querySelector<HTMLButtonElement>('#btnAskLiveFeed');
       if (analyzeBtn) {
         analyzeBtn.disabled = !auth || Boolean(vIntel?.loading);
-        analyzeBtn.textContent = !auth ? 'Display Only' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame';
+        analyzeBtn.textContent = !auth ? 'HUD View' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame';
       }
       if (askBtn) {
         askBtn.disabled = !auth || Boolean(vIntel?.loading);
