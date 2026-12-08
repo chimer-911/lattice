@@ -422,3 +422,199 @@ export function computePearsonCorrelation(seriesA: number[], seriesB: number[]):
   const den = Math.sqrt(da * db);
   return den > 1e-12 ? Number((num / den).toFixed(2)) : 0;
 }
+
+export interface OptionStrikeRow {
+  moneynessLabel: string;
+  strike: number;
+  ivPct: number;
+  callPrice: number;
+  putPrice: number;
+  deltaCall: number;
+  gamma: number;
+  vega: number;
+  thetaDaily: number;
+}
+
+export interface KellyExecutionPlan {
+  bias: 'LONG' | 'SHORT' | 'FLAT';
+  halfKellyPct: number;
+  entryPrice: number;
+  stopLoss: number;
+  targetPrice: number;
+  riskRewardRatio: number;
+  winProbPct: number;
+}
+
+export interface MarkovCycleAnalysis {
+  regime: 'CALM_TREND' | 'RANGE_COMPRESSION' | 'TURBULENT_SHOCK';
+  regimeLabel: string;
+  persistenceProbPct: number;
+  volRatioRecentVsLong: number;
+  dominantCycleBars: number;
+  spectralPowerPct: number;
+}
+
+function normPdf(x: number): number {
+  return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
+}
+
+/** Abramowitz & Stegun standard normal cumulative distribution */
+function normCdf(x: number): number {
+  const sign = x < 0 ? -1 : 1;
+  const z = Math.abs(x) / Math.sqrt(2);
+  const t = 1 / (1 + 0.3275911 * z);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * Math.exp(-z * z);
+  return 0.5 * (1 + sign * y);
+}
+
+/** Black-Scholes-Merton option chain with parabolic volatility smile across 5 strikes */
+export function computeBlackScholesChain(
+  spot: number,
+  ewmaVolPct: number,
+  daysToExpiry = 30,
+  riskFreeRate = 0.042,
+): OptionStrikeRow[] {
+  const s = Math.max(1e-4, spot);
+  const baseSigma = Math.max(0.08, Math.min(2.2, (ewmaVolPct || 25) / 100));
+  const T = Math.max(1 / 365, daysToExpiry / 365);
+  const sqrtT = Math.sqrt(T);
+  const offsets = [-0.1, -0.05, 0, 0.05, 0.1];
+
+  return offsets.map((m) => {
+    const k = Number((s * (1 + m)).toFixed(s >= 50 ? 2 : 4));
+    // Skew + convexity smile: downside puts carry higher IV skew
+    const skewIv = baseSigma * (1 + (m < 0 ? Math.abs(m) * 1.45 : m * 0.65) + m * m * 2.5);
+    const sig = Math.max(0.06, skewIv);
+    const d1 = (Math.log(s / k) + (riskFreeRate + 0.5 * sig * sig) * T) / (sig * sqrtT);
+    const d2 = d1 - sig * sqrtT;
+    const nd1 = normCdf(d1);
+    const nd2 = normCdf(d2);
+    const pdfD1 = normPdf(d1);
+    const disc = Math.exp(-riskFreeRate * T);
+
+    const call = Math.max(0, s * nd1 - k * disc * nd2);
+    const put = Math.max(0, k * disc * normCdf(-d2) - s * normCdf(-d1));
+    const gamma = pdfD1 / (s * sig * sqrtT);
+    const vega = (s * pdfD1 * sqrtT) / 100;
+    const thetaAnn = (-s * pdfD1 * sig) / (2 * sqrtT) - riskFreeRate * k * disc * nd2;
+
+    return {
+      moneynessLabel: m === 0 ? 'ATM' : `${m > 0 ? '+' : ''}${Math.round(m * 100)}%`,
+      strike: k,
+      ivPct: Number((sig * 100).toFixed(1)),
+      callPrice: Number(call.toFixed(s >= 50 ? 2 : 4)),
+      putPrice: Number(put.toFixed(s >= 50 ? 2 : 4)),
+      deltaCall: Number(nd1.toFixed(2)),
+      gamma: Number(gamma.toFixed(4)),
+      vega: Number(vega.toFixed(s >= 50 ? 2 : 4)),
+      thetaDaily: Number((thetaAnn / 365).toFixed(s >= 50 ? 2 : 4)),
+    };
+  });
+}
+
+/** Fractional-Kelly sizing & asymmetric entry/stop/target levels */
+export function computeKellyExecutionPlan(
+  risk: QuantRiskMetrics,
+  ml: RidgeForecastResult,
+  mc: MonteCarloFan,
+): KellyExecutionPlan {
+  const spot = Math.max(1e-4, risk.latestPrice || 1);
+  const sigma5d = Math.max(0.008, (risk.ewmaVolPct / 100) * Math.sqrt(5 / 252));
+  const bullBias = ml.signal === 'ACCUMULATE' || (ml.signal === 'NEUTRAL' && mc.probAboveSpotPct >= 54);
+  const bearBias = ml.signal === 'HEDGE' || (ml.signal === 'NEUTRAL' && mc.probAboveSpotPct <= 44);
+  const bias: KellyExecutionPlan['bias'] = bullBias ? 'LONG' : bearBias ? 'SHORT' : 'FLAT';
+
+  const pWin = Math.max(0.35, Math.min(0.75, (mc.probAboveSpotPct * 0.55 + ml.walkForwardHitRatePct * 0.45) / 100));
+  const directionalP = bias === 'SHORT' ? 1 - pWin : pWin;
+  const p75End = mc.p75[mc.p75.length - 1] ?? spot * (1 + sigma5d * 1.5);
+  const p25End = mc.p25[mc.p25.length - 1] ?? spot * (1 - sigma5d * 1.5);
+
+  const dec = spot >= 50 ? 2 : 4;
+  const stopDist = spot * Math.max(0.012, sigma5d * 1.65);
+  const rawReward = bias === 'SHORT' ? Math.max(stopDist * 1.4, spot - p25End) : Math.max(stopDist * 1.4, p75End - spot);
+  const rr = Math.max(1.1, Math.min(4.5, rawReward / Math.max(1e-6, stopDist)));
+
+  const fullKelly = (directionalP * rr - (1 - directionalP)) / rr;
+  const halfKellyPct = bias === 'FLAT' ? 0 : Number(Math.max(1.0, Math.min(22.5, fullKelly * 50)).toFixed(1));
+
+  return {
+    bias,
+    halfKellyPct,
+    entryPrice: Number(spot.toFixed(dec)),
+    stopLoss: Number((bias === 'SHORT' ? spot + stopDist : Math.max(0, spot - stopDist)).toFixed(dec)),
+    targetPrice: Number((bias === 'SHORT' ? Math.max(0, spot - rawReward) : spot + rawReward).toFixed(dec)),
+    riskRewardRatio: Number(rr.toFixed(2)),
+    winProbPct: Number((directionalP * 100).toFixed(1)),
+  };
+}
+
+/** 2-State Volatility Regime Classification + Discrete Fourier Dominant Cycle Period */
+export function detectMarkovRegimeAndCycle(closes: number[]): MarkovCycleAnalysis {
+  const rets = computeLogReturns(closes);
+  if (rets.length < 16) {
+    return {
+      regime: 'RANGE_COMPRESSION',
+      regimeLabel: 'RANGE COMPRESSION',
+      persistenceProbPct: 72,
+      volRatioRecentVsLong: 1,
+      dominantCycleBars: 10,
+      spectralPowerPct: 34,
+    };
+  }
+  const shortVol = stdDev(rets.slice(-8));
+  const longVol = Math.max(1e-6, stdDev(rets));
+  const volRatio = shortVol / longVol;
+
+  let regime: MarkovCycleAnalysis['regime'] = 'CALM_TREND';
+  let regimeLabel = 'CALM EXPANSION';
+  if (volRatio >= 1.28) {
+    regime = 'TURBULENT_SHOCK';
+    regimeLabel = 'TURBULENT VOLATILITY';
+  } else if (volRatio <= 0.78) {
+    regime = 'RANGE_COMPRESSION';
+    regimeLabel = 'VOLATILITY COMPRESSION';
+  }
+
+  let transitions = 0;
+  const thr = longVol * 1.15;
+  for (let i = 1; i < rets.length; i++) {
+    const prevHigh = Math.abs(rets[i - 1]) > thr;
+    const curHigh = Math.abs(rets[i]) > thr;
+    if (prevHigh !== curHigh) transitions++;
+  }
+  const persistenceProbPct = Number(Math.max(52, Math.min(96, (1 - transitions / Math.max(1, rets.length - 1)) * 100)).toFixed(1));
+
+  // Linearly detrended Discrete Fourier power spectrum scan across periods [4..N/2]
+  const n = Math.min(64, closes.length);
+  const win = closes.slice(-n);
+  const slope = n > 1 ? (win[n - 1] - win[0]) / (n - 1) : 0;
+  const detrended = win.map((v, i) => v - (win[0] + slope * i));
+  let bestPeriod = 12;
+  let maxPower = 0;
+  let totalPower = 0;
+
+  for (let k = 2; k <= Math.floor(n / 2); k++) {
+    let re = 0;
+    let im = 0;
+    for (let t = 0; t < n; t++) {
+      const ang = (2 * Math.PI * k * t) / n;
+      re += detrended[t] * Math.cos(ang);
+      im -= detrended[t] * Math.sin(ang);
+    }
+    const pwr = re * re + im * im;
+    totalPower += pwr;
+    if (pwr > maxPower) {
+      maxPower = pwr;
+      bestPeriod = Math.max(4, Math.round(n / k));
+    }
+  }
+
+  return {
+    regime,
+    regimeLabel,
+    persistenceProbPct,
+    volRatioRecentVsLong: Number(volRatio.toFixed(2)),
+    dominantCycleBars: bestPeriod,
+    spectralPowerPct: Number((totalPower > 0 ? (maxPower / totalPower) * 100 : 25).toFixed(1)),
+  };
+}

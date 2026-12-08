@@ -19,7 +19,7 @@ import {
   type MilSortieRecord,
 } from '../data/gateway';
 import type { OverlayArc } from '../map/GlobeWorkspace';
-import { loadAiConfig, queryLatticeAiBrief, saveAiConfig } from '../services/aiClientService';
+import { LATTICE_AI_MODELS, loadAiConfig, queryLatticeAiBrief, saveAiConfig } from '../services/aiClientService';
 import { extractSpaceWxSummary } from '../services/perspectiveController';
 import { assessGeomagneticScale } from '../services/spaceService';
 
@@ -139,8 +139,13 @@ export class InvestigateWorkspace {
       if (!onUpdate || coalesceTimer !== null) return;
       coalesceTimer = window.setTimeout(() => {
         coalesceTimer = null;
+        const ae = document.activeElement as HTMLElement | null;
+        if (ae && ae.closest('.env-workbench') && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName)) {
+          // Do not clobber user focus while editing an enterprise search/query input
+          return;
+        }
         onUpdate();
-      }, 180);
+      }, 240);
     };
 
     const coreTasks = Promise.allSettled([
@@ -307,7 +312,15 @@ export class InvestigateWorkspace {
             <span class="epistemic-pill" style="color:var(--neon-green);border-color:var(--neon-green);">AUTONOMOUS MISSION ROUTER</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <input id="invAiFocusInp" class="sources-input" style="flex:1 1 240px;" value="${escapeHtml(s.aiFocus)}" placeholder="Optional target parameter (e.g. Black Sea, Lockheed, CVE-2024-3094, Hormuz)" aria-label="Optional mission target focus" />
+            <input id="invAiFocusInp" class="sources-input" style="flex:1 1 220px;" value="${escapeHtml(s.aiFocus)}" placeholder="Optional target parameter (e.g. Black Sea, Lockheed, CVE-2024-3094, Hormuz)" aria-label="Optional mission target focus" />
+            ${(() => {
+              const cfg = loadAiConfig();
+              return `
+                <select id="invAiQuickModelSel" class="sources-sel" style="height:30px;max-width:265px;" aria-label="AI Engine Model">
+                  ${LATTICE_AI_MODELS.map((m) => `<option value="${escapeHtml(m.id)}" ${cfg.preferredModel === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}
+                </select>
+              `;
+            })()}
           </div>
           <div class="op-trigger-grid">
             <button type="button" class="op-trigger-btn" data-ai-op="defense" style="--op-color:var(--neon-pink);">
@@ -337,7 +350,7 @@ export class InvestigateWorkspace {
                     <option value="auto" ${cfg.mode === 'auto' ? 'selected' : ''}>Smart Multi-Provider + Evidence</option>
                     <option value="ollama" ${cfg.mode === 'ollama' ? 'selected' : ''}>Local Ollama (Offline)</option>
                   </select>
-                  <input id="invAiKeyInp" type="password" class="sources-input" style="flex:1 1 160px;height:28px;" value="${escapeHtml(cfg.apiKey)}" placeholder="Optional Gemini / Groq API key" />
+                  <input id="invAiKeyInp" type="password" class="sources-input" style="flex:1 1 180px;height:28px;" value="${escapeHtml(cfg.apiKey)}" placeholder="Optional Gemini (AIza), Groq (gsk_), or llm7 Key" />
                   <input id="invAiOllamaModel" class="sources-input" style="width:110px;height:28px;" value="${escapeHtml(cfg.ollamaModel)}" placeholder="llama3.2" />
                   <button type="button" id="btnInvSaveAiCfg" class="util-btn" style="height:28px;">Save Config</button>
                 </div>
@@ -725,9 +738,20 @@ export class InvestigateWorkspace {
 
     const rerender = () => this.renderInto(container, cb);
 
+    container.querySelector('#invAiFocusInp')?.addEventListener('input', (e) => {
+      this.state.aiFocus = (e.target as HTMLInputElement).value;
+    });
+
+    container.querySelector('#invAiQuickModelSel')?.addEventListener('change', (e) => {
+      saveAiConfig({ preferredModel: (e.target as HTMLSelectElement).value || 'auto' });
+    });
+
     container.querySelector('#btnInvRefreshAll')?.addEventListener('click', async () => {
-      await this.loadLiveFeeds(true, rerender);
-      rerender();
+      try {
+        await this.loadLiveFeeds(true, rerender);
+      } finally {
+        rerender();
+      }
     });
 
     container.querySelectorAll<HTMLElement>('[data-inv-filter]').forEach((btn) => {
@@ -757,9 +781,12 @@ export class InvestigateWorkspace {
       this.state.secQuery = container.querySelector<HTMLInputElement>('#invSecQueryInp')?.value.trim() || 'defense';
       this.state.secBusy = true;
       rerender();
-      this.state.secData = await fetchSecFilingsIntel(this.state.secQuery).catch(() => null);
-      this.state.secBusy = false;
-      rerender();
+      try {
+        this.state.secData = await fetchSecFilingsIntel(this.state.secQuery).catch(() => null);
+      } finally {
+        this.state.secBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invGleifForm')?.addEventListener('submit', async (e) => {
@@ -767,9 +794,12 @@ export class InvestigateWorkspace {
       this.state.gleifQuery = container.querySelector<HTMLInputElement>('#invGleifQueryInp')?.value.trim() || 'Lockheed';
       this.state.gleifBusy = true;
       rerender();
-      this.state.gleifData = await fetchGleifEntityIntel(this.state.gleifQuery).catch(() => null);
-      this.state.gleifBusy = false;
-      rerender();
+      try {
+        this.state.gleifData = await fetchGleifEntityIntel(this.state.gleifQuery).catch(() => null);
+      } finally {
+        this.state.gleifBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invUsaForm')?.addEventListener('submit', async (e) => {
@@ -777,9 +807,12 @@ export class InvestigateWorkspace {
       this.state.usaQuery = container.querySelector<HTMLInputElement>('#invUsaQueryInp')?.value.trim() || 'defense';
       this.state.usaBusy = true;
       rerender();
-      this.state.usaData = await fetchUsaspendingIntel(this.state.usaQuery).catch(() => null);
-      this.state.usaBusy = false;
-      rerender();
+      try {
+        this.state.usaData = await fetchUsaspendingIntel(this.state.usaQuery).catch(() => null);
+      } finally {
+        this.state.usaBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invCyberForm')?.addEventListener('submit', async (e) => {
@@ -788,9 +821,12 @@ export class InvestigateWorkspace {
       this.state.cyberResource = container.querySelector<HTMLInputElement>('#invCyberResInp')?.value.trim() || '1.1.1.0/24';
       this.state.cyberBusy = true;
       rerender();
-      this.state.cyberData = await fetchCyberFusionIntel(this.state.cyberCve, this.state.cyberResource).catch(() => null);
-      this.state.cyberBusy = false;
-      rerender();
+      try {
+        this.state.cyberData = await fetchCyberFusionIntel(this.state.cyberCve, this.state.cyberResource).catch(() => null);
+      } finally {
+        this.state.cyberBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invRadForm')?.addEventListener('submit', async (e) => {
@@ -802,18 +838,24 @@ export class InvestigateWorkspace {
       const lon = parts.length >= 2 && Number.isFinite(parts[1]) ? parts[1] : undefined;
       this.state.radBusy = true;
       rerender();
-      this.state.radData = await fetchSafecastRadIntel(lat, lon).catch(() => null);
-      this.state.radBusy = false;
-      rerender();
+      try {
+        this.state.radData = await fetchSafecastRadIntel(lat, lon).catch(() => null);
+      } finally {
+        this.state.radBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invCorridorSel')?.addEventListener('change', async (e) => {
       this.state.corridor = (e.target as HTMLSelectElement).value || 'hormuz';
       this.state.chokeBusy = true;
       rerender();
-      this.state.chokeData = await fetchChokepointPhysicsIntel(this.state.corridor).catch(() => null);
-      this.state.chokeBusy = false;
-      rerender();
+      try {
+        this.state.chokeData = await fetchChokepointPhysicsIntel(this.state.corridor).catch(() => null);
+      } finally {
+        this.state.chokeBusy = false;
+        rerender();
+      }
     });
 
     container.querySelector('#invDohForm')?.addEventListener('submit', async (e) => {
@@ -892,9 +934,10 @@ export class InvestigateWorkspace {
 
     container.querySelector('#btnInvSaveAiCfg')?.addEventListener('click', () => {
       const modeVal = container.querySelector<HTMLSelectElement>('#invAiModeSel')?.value === 'ollama' ? 'ollama' : 'auto';
+      const preferredModel = container.querySelector<HTMLSelectElement>('#invAiQuickModelSel')?.value || 'auto';
       const apiKey = container.querySelector<HTMLInputElement>('#invAiKeyInp')?.value || '';
       const ollamaModel = container.querySelector<HTMLInputElement>('#invAiOllamaModel')?.value || 'llama3.2';
-      saveAiConfig({ mode: modeVal, apiKey, ollamaModel });
+      saveAiConfig({ mode: modeVal, preferredModel, apiKey, ollamaModel });
       rerender();
     });
 
@@ -902,6 +945,7 @@ export class InvestigateWorkspace {
       btn.addEventListener('click', async () => {
         const op = btn.getAttribute('data-ai-op') || 'defense';
         const focus = container.querySelector<HTMLInputElement>('#invAiFocusInp')?.value.trim() || '';
+        const selectedModel = container.querySelector<HTMLSelectElement>('#invAiQuickModelSel')?.value || loadAiConfig().preferredModel;
         this.state.aiFocus = focus;
         const opMeta: Record<string, { title: string; prompt: string }> = {
           defense: {
@@ -926,16 +970,15 @@ export class InvestigateWorkspace {
         this.state.aiBusy = true;
         rerender();
         try {
-          if (this.inflightLoad) await this.inflightLoad;
           const cur = this.state;
           const evidence = [
             {
               id: 'E-1',
               source: 'Mil ADS-B & GOES X-Ray',
-              activeMil: cur.milData?.totalActive ?? 'Unavailable',
+              activeMil: cur.milData?.totalActive ?? 'Loading/Unavailable',
               ewDegraded: cur.milData?.ewDegradedCount ?? 0,
               roles: cur.milData?.byRole ?? {},
-              goesClass: cur.goesData?.peak24hClass ?? 'Unavailable',
+              goesClass: cur.goesData?.peak24hClass ?? 'Loading/Unavailable',
               hfCutoffMhz: cur.goesData?.hfCutoffMhz ?? 0,
             },
             {
@@ -956,15 +999,16 @@ export class InvestigateWorkspace {
               corridorWaveKwM: cur.chokeData?.marine?.wavePowerKwPerMeter ?? 'Unavailable',
             },
           ];
-          const res = await queryLatticeAiBrief({ mode: 'brief', prompt: chosen.prompt, evidence });
+          const res = await queryLatticeAiBrief({ mode: 'brief', model: selectedModel, prompt: chosen.prompt, evidence });
           this.state.aiProvider = res.providerUsed;
           this.state.aiAnswer = res.text;
         } catch {
           this.state.aiProvider = 'lattice-evidence-synthesizer';
           this.state.aiAnswer = 'Autonomous operation completed strictly from loaded [E-#] telemetry feeds.';
+        } finally {
+          this.state.aiBusy = false;
+          rerender();
         }
-        this.state.aiBusy = false;
-        rerender();
       });
     });
 

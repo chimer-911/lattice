@@ -78,7 +78,7 @@ export interface LatticeShellCallbacks {
   onSyncNow?: () => void;
   onProbeModeChange?: (enabled: boolean) => void;
   onRadarPlayToggle?: (playing: boolean) => void;
-  onOpenHomeLanding?: () => void;
+  onReturnWorkspaceHome?: () => void;
   onOpenVideoExplorer?: () => void;
 }
 
@@ -814,7 +814,7 @@ export class LatticeShell {
 
     this.root.querySelector('#btnLatticeBrand')?.addEventListener('click', (e) => {
       e.preventDefault();
-      this.callbacks.onOpenHomeLanding?.();
+      this.callbacks.onReturnWorkspaceHome?.();
     });
 
     ['#btnTopVideoExplorer', '#btnOpenVideoExplorer', '#btnHudVideoExplorer'].forEach((sel) => {

@@ -29,7 +29,6 @@ import {
 import { LiveHlsPlayerController, preloadHlsRuntime } from './components/LiveVideoPlayer';
 import { SourcesModal } from './components/SourcesModal';
 import { VideoExplorerDrawer } from './components/VideoExplorerDrawer';
-import { LandingHero } from './components/LandingHero';
 import { NewsDropFeed } from './components/NewsDropFeed';
 import { InvestigateWorkspace } from './components/InvestigateView';
 import { CompareWorkspace } from './components/CompareView';
@@ -134,7 +133,6 @@ export async function bootLattice(): Promise<void> {
 
   const sourcesModal = new SourcesModal();
   const videoExplorer = new VideoExplorerDrawer();
-  const landingHero = new LandingHero(root);
   const newsWire = new NewsDropFeed();
   const investigateWs = new InvestigateWorkspace();
   const compareWs = new CompareWorkspace();
@@ -936,15 +934,9 @@ export async function bootLattice(): Promise<void> {
     });
   };
 
-  const openHeroOverlay = () => {
-    landingHero.open((startPersp) => {
-      if (startPersp) {
-        const p = startPersp as LatticePerspectiveId;
-        shell.setState({ perspective: p, environment: 'explore', mobilePane: 'map' });
-        triggerPerspective(p);
-      }
-      window.setTimeout(() => globe?.resize(), 40);
-    });
+  const openWorkspaceHome = () => {
+    shell.setState({ environment: 'explore', mobilePane: 'map' });
+    window.setTimeout(() => globe?.resize(), 40);
   };
 
   const shell = new LatticeShell(
@@ -1016,7 +1008,7 @@ export async function bootLattice(): Promise<void> {
           void renderActiveEnvironment();
         }
       },
-      onOpenHomeLanding: openHeroOverlay,
+      onReturnWorkspaceHome: openWorkspaceHome,
       onOpenVideoExplorer: async () => {
         if (!feedCache.liveVideoSources.length) {
           feedCache.liveVideoSources = await loadLiveVideoRegistry(metaRecord);
@@ -1046,14 +1038,6 @@ export async function bootLattice(): Promise<void> {
       palette.open(cleanToken);
     });
     newsWire.mountInto(wireHost);
-  }
-
-  let shouldShowHero = false;
-  try {
-    shouldShowHero = sessionStorage.getItem('lattice_hero_seen') !== '1';
-  } catch {}
-  if (shouldShowHero) {
-    openHeroOverlay();
   }
 
   const mapHost = shell.getMapContainer();
@@ -1173,12 +1157,6 @@ export async function bootLattice(): Promise<void> {
   void loadLiveVideoRegistry(metaRecord).then((hlsFeeds) => {
     feedCache.liveVideoSources = hlsFeeds;
     palette.updateVideoSources(hlsFeeds);
-    const countrySet = new Set(hlsFeeds.map((f) => f.countryCode));
-    landingHero.updateMetrics({
-      liveVideoFeeds: hlsFeeds.length,
-      countriesWithVideo: countrySet.size,
-      eventsCount: feedCache.allEvents.length,
-    });
   });
 
   // Real-time background telemetry heartbeat (60s), 2s J2 orbital propagation tick & radar frame animation

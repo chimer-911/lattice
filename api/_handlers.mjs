@@ -2099,19 +2099,24 @@ export async function handleV1Api(req, res) {
 
   if (route === 'models') {
     const routerCatalog = [
-      { id: 'llm7/gemma4:31b', provider: 'llm7.io', model: 'gemma4:31b', vision: true, keyless: true, tier: 'turbo' },
-      { id: 'pollinations/openai-fast', provider: 'pollinations.ai', model: 'openai-fast', vision: false, keyless: true, tier: 'anonymous' },
-      { id: 'llm7/gpt-oss:120b', provider: 'llm7.io', model: 'gpt-oss:120b', vision: false, keyless: true, tier: 'pro' },
-      { id: 'llm7/minimax-m3', provider: 'llm7.io', model: 'minimax-m3', vision: true, keyless: true, tier: 'pro' },
-      { id: 'llm7/gpt-oss:20b', provider: 'llm7.io', model: 'gpt-oss:20b', vision: false, keyless: true, tier: 'turbo' },
-      { id: 'llm7/mistral-Nemo-Instruct-2407', provider: 'llm7.io', model: 'mistral-Nemo-Instruct-2407', vision: false, keyless: true, tier: 'turbo' },
+      { id: 'pollinations/openai-fast', provider: 'pollinations.ai', model: 'openai-fast', vision: false, keyless: true, tier: 'live-keyless' },
+      { id: 'pollinations/openai', provider: 'pollinations.ai', model: 'openai', vision: true, keyless: true, tier: 'live-keyless' },
+      { id: 'pollinations/deepseek', provider: 'pollinations.ai', model: 'deepseek', vision: false, keyless: true, tier: 'rate-capped' },
+      { id: 'llm7/gemini-4-neon', provider: 'llm7.io', model: 'gemini-4-neon', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/gemini-3.8-flash', provider: 'llm7.io', model: 'gemini-3.8-flash', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/claude-opus-5-5', provider: 'llm7.io', model: 'claude-opus-5-5', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/deepseek-v4-pro', provider: 'llm7.io', model: 'deepseek-v4-pro', vision: false, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/gpt-6.2-sol', provider: 'llm7.io', model: 'gpt-6.2-sol', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/kimi-k3.1-pro', provider: 'llm7.io', model: 'kimi-k3.1-pro', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/grok-4.7', provider: 'llm7.io', model: 'grok-4.7', vision: true, keyless: false, tier: 'frontier-dec2026' },
+      { id: 'llm7/gemma4:31b', provider: 'llm7.io', model: 'gemma4:31b', vision: true, keyless: false, tier: 'open-weights' },
     ].map((m) => ({
       ...m,
       inCooldown: (upstreamCooldownUntil.get(`llm:${m.provider}`) || 0) > Date.now(),
     }));
     return sendJson(res, 200, envelope('reticle_ai_router', 'derived_calc', 'live', {
       models: routerCatalog,
-      strategy: 'smart-cooldown-failover',
+      strategy: 'fast-budget-failover',
     }), 30);
   }
 
@@ -2279,15 +2284,17 @@ export async function handleV1Api(req, res) {
   }
 
   if (route === 'brief' && req.method === 'POST') {
+    const routeStartMs = Date.now();
     const body = await readJsonBody(req);
     const headerKey = typeof req.headers['x-provider-key'] === 'string' ? req.headers['x-provider-key'].trim() : '';
+    const requestedModel = typeof body.model === 'string' ? body.model.trim() : 'auto';
     const prompt = String(body.prompt || 'Synthesize an evidence-cited intelligence brief distinguishing observed facts from interpretation.').slice(0, 600);
     const isQaMode = body.mode === 'qa';
     const evidencePayload = body.evidence || body.context || [];
     const evidenceText = JSON.stringify(evidencePayload).slice(0, 7500);
     const sysPrompt = isQaMode
-      ? `You are an authoritative spatial, infrastructure, maritime, and geographic assistant inside LATTICE (Today UTC: ${new Date().toISOString().slice(0, 10)}). Answer the user's question directly and clearly using verified real-world facts and cite any relevant [E-#] active platform telemetry when useful. Never refuse simply because a topic isn't inside Evidence JSON. Start immediately with "### Answer" and keep under 180 words with concise operational takeaways.`
-      : `You are a factual global analyst inside RETICLE (Today UTC: ${new Date().toISOString().slice(0, 10)}). ONLY state claims directly supported by the provided Evidence JSON. Cite exact [E-#] tags inline, keep Direct observation, Official update, Reported by media, Model estimate, and Historical data strictly separate, never imply correlation equals causation, and explicitly note coverage gaps or Unavailable items. Start immediately with "### Observed Signals". Do NOT output reasoning steps, chain-of-thought, or scratchpad text. Keep under 210 words in 3 concise sections: Observed Signals, Cross-Domain Context, Limitations.`;
+      ? `You are an authoritative spatial, infrastructure, quant finance, and intelligence assistant inside LATTICE (Today UTC: ${new Date().toISOString().slice(0, 10)}). Answer directly and concisely using verified real-world facts and cite any relevant [E-#] active platform telemetry when useful. Start immediately with "### Answer" and keep under 200 words.`
+      : `You are a factual global intelligence & quant analyst inside LATTICE (Today UTC: ${new Date().toISOString().slice(0, 10)}). Synthesize the provided Evidence JSON clearly. Cite exact [E-#] tags inline, keep Direct observation, Official update, Model estimate, and Historical data separate, and explicitly state Unavailable items or limitations. Start immediately with "### Observed Signals". Do NOT output reasoning steps or chain-of-thought. Keep under 210 words in 3 concise sections: Observed Signals, Cross-Domain Context, Limitations.`;
     const userMsg = isQaMode ? `Question: ${prompt}\n\nActive Platform Context:\n${evidenceText}` : `Task: ${prompt}\n\nEvidence Records:\n${evidenceText}`;
 
     const attempts = [];
@@ -2315,69 +2322,81 @@ export async function handleV1Api(req, res) {
     }
     if (headerKey) {
       if (headerKey.startsWith('AIza')) {
-        routes.push({ kind: 'gemini', name: 'user-gemini', model: 'gemini-2.5-flash', key: headerKey });
-      } else {
-        const isGroq = headerKey.startsWith('gsk_');
-        routes.push({
+        routes.unshift({ kind: 'gemini', name: 'gemini-2.5-flash (user key)', model: 'gemini-2.5-flash', key: headerKey });
+      } else if (headerKey.startsWith('gsk_')) {
+        routes.unshift({
           kind: 'openai',
-          name: isGroq ? 'user-groq' : 'user-openrouter',
-          endpoint: isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://openrouter.ai/api/v1/chat/completions',
-          model: isGroq ? 'llama-3.3-70b-versatile' : 'meta-llama/llama-3.3-70b-instruct:free',
+          name: 'groq/llama-3.3-70b (user key)',
+          endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+          model: 'llama-3.3-70b-versatile',
+          key: headerKey,
+        });
+      } else if (headerKey.startsWith('sk-or-')) {
+        routes.unshift({
+          kind: 'openai',
+          name: 'openrouter (user key)',
+          endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+          model: 'meta-llama/llama-3.3-70b-instruct:free',
+          key: headerKey,
+        });
+      } else {
+        const llm7Model = requestedModel.startsWith('llm7/') ? requestedModel.slice(5) : 'gemini-4-neon';
+        routes.unshift({
+          kind: 'openai',
+          host: 'llm7.io',
+          name: `llm7/${llm7Model} (user key)`,
+          endpoint: 'https://api.llm7.io/v1/chat/completions',
+          model: llm7Model,
           key: headerKey,
         });
       }
     }
-    // Empirical Dec 2026 keyless multi-provider smart cascade (Pollinations fast text + llm7.io open/frontier weights)
-    routes.push(
-      {
+
+    // Verified live keyless fast routes first (budget-capped <= 5.8s total so Vercel never hits 10s 504)
+    if (requestedModel.startsWith('pollinations/')) {
+      const pm = requestedModel.slice('pollinations/'.length);
+      routes.push({
+        kind: 'openai',
+        host: 'pollinations.ai',
+        name: `pollinations/${pm}`,
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: pm,
+        key: '',
+      });
+    }
+    if (requestedModel !== 'pollinations/openai-fast') {
+      routes.push({
         kind: 'openai',
         host: 'pollinations.ai',
         name: 'pollinations/openai-fast',
         endpoint: 'https://text.pollinations.ai/openai',
         model: 'openai-fast',
         key: '',
-      },
-      {
+      });
+    }
+    if (requestedModel !== 'pollinations/openai') {
+      routes.push({
         kind: 'openai',
-        host: 'llm7.io',
-        name: 'llm7/gemma4:31b',
-        endpoint: 'https://api.llm7.io/v1/chat/completions',
-        model: 'gemma4:31b',
+        host: 'pollinations.ai',
+        name: 'pollinations/openai',
+        endpoint: 'https://text.pollinations.ai/openai',
+        model: 'openai',
         key: '',
-      },
-      {
-        kind: 'openai',
-        host: 'llm7.io',
-        name: 'llm7/gpt-oss:120b',
-        endpoint: 'https://api.llm7.io/v1/chat/completions',
-        model: 'gpt-oss:120b',
-        key: '',
-      },
-      {
-        kind: 'openai',
-        host: 'llm7.io',
-        name: 'llm7/gpt-oss:20b',
-        endpoint: 'https://api.llm7.io/v1/chat/completions',
-        model: 'gpt-oss:20b',
-        key: '',
-      },
-      {
-        kind: 'openai',
-        host: 'llm7.io',
-        name: 'llm7/mistral-Nemo-Instruct-2407',
-        endpoint: 'https://api.llm7.io/v1/chat/completions',
-        model: 'mistral-Nemo-Instruct-2407',
-        key: '',
-      },
-    );
+      });
+    }
 
     for (const rt of routes) {
+      if (Date.now() - routeStartMs > 5800) {
+        attempts.push({ provider: rt.name, status: 'budget_cap_skipped' });
+        break;
+      }
       if (rt.host && (upstreamCooldownUntil.get(`llm:${rt.host}`) || 0) > Date.now()) {
         attempts.push({ provider: rt.name, status: 'cooldown_skipped' });
         continue;
       }
       try {
         let text = '';
+        const stepTimeoutMs = rt.key ? 5200 : 3800;
         if (rt.kind === 'gemini') {
           const r = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${rt.model}:generateContent?key=${encodeURIComponent(rt.key)}`,
@@ -2389,7 +2408,7 @@ export async function handleV1Api(req, res) {
                 contents: [{ role: 'user', parts: [{ text: userMsg }] }],
                 generationConfig: { temperature: 0.25, maxOutputTokens: 450 },
               }),
-              signal: AbortSignal.timeout(8500),
+              signal: AbortSignal.timeout(stepTimeoutMs),
             },
           );
           if (!r.ok) {
@@ -2413,9 +2432,9 @@ export async function handleV1Api(req, res) {
               max_tokens: 450,
               temperature: 0.25,
             }),
-            signal: AbortSignal.timeout(8500),
+            signal: AbortSignal.timeout(stepTimeoutMs),
           });
-          if (r.status === 429 && rt.host) {
+          if ((r.status === 429 || r.status === 402) && rt.host && !rt.host.includes('pollinations')) {
             upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 12000);
           }
           if (!r.ok) {
@@ -2425,18 +2444,13 @@ export async function handleV1Api(req, res) {
           const d = await r.json();
           let rawText = d?.choices?.[0]?.message?.content?.trim() || '';
           rawText = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-          const secIdx = rawText.search(/(?:^|\n|\.)\s*###\s*(?:\d+\.\s*)?(?:Observed Signals|Executive Summary|Cross-Domain)/i);
+          const secIdx = rawText.search(/(?:^|\n|\.)\s*###\s*(?:\d+\.\s*)?(?:Observed Signals|Executive Summary|Cross-Domain|Answer)/i);
           if (secIdx >= 0 && !rawText.trimStart().startsWith('#')) {
             rawText = rawText.slice(secIdx).replace(/^[\s.]+/, '').trim();
           }
           text = rawText;
         }
-        if (text && text.length > 24) {
-          const isLazyRefusal = /(does not describe|does not contain|not mentioned in the provided|provided evidence does not|cannot determine from the provided)/i.test(text);
-          if (isLazyRefusal) {
-            attempts.push({ provider: rt.name, status: 'lazy_refusal_skipped' });
-            continue;
-          }
+        if (text && text.length > 30) {
           attempts.push({ provider: rt.name, status: 'ok' });
           return sendJson(
             res,
@@ -2481,34 +2495,36 @@ export async function handleV1Api(req, res) {
     let topTitle = '';
     let wikiDesc = '';
     let wikiExtract = '';
-    try {
-      const topicRaw = prompt
-        .replace(/^(Answer the user's[^:]*:|Explain situational context and limitations for|Compare [^:]*:|Synthesize[^:]*:|Why is|What is|How does|Explain)\s*/i, '')
-        .replace(/\b(critical for global tanker flows|conditions|situational context|and limitations)\b/gi, ' ')
-        .replace(/[?.!]+$/g, '')
-        .trim();
-      const wikiSearchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=2&utf8=1&format=json&srsearch=${encodeURIComponent(topicRaw || prompt.slice(0, 80))}`;
-      const wsResp = await fetch(wikiSearchUrl, {
-        headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => null);
-      const wsJson = wsResp?.ok ? await wsResp.json().catch(() => null) : null;
-      topTitle = wsJson?.query?.search?.[0]?.title || '';
-      if (topTitle) {
-        const sumResp = await fetch(
-          `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle.replace(/\s+/g, '_'))}`,
-          {
-            headers: { 'User-Agent': 'ReticleOSINT/1.0 (+https://vercel.app)' },
-            signal: AbortSignal.timeout(4000),
-          },
-        ).catch(() => null);
-        if (sumResp?.ok) {
-          const sumJson = await sumResp.json().catch(() => null);
-          wikiExtract = String(sumJson?.extract || '').trim();
-          wikiDesc = String(sumJson?.description || '').trim();
+    if (Date.now() - routeStartMs < 6500) {
+      try {
+        const topicRaw = prompt
+          .replace(/^(Answer the user's[^:]*:|Explain situational context and limitations for|Compare [^:]*:|Synthesize[^:]*:|Why is|What is|How does|Explain)\s*/i, '')
+          .replace(/\b(critical for global tanker flows|conditions|situational context|and limitations)\b/gi, ' ')
+          .replace(/[?.!]+$/g, '')
+          .trim();
+        const wikiSearchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=2&utf8=1&format=json&srsearch=${encodeURIComponent(topicRaw || prompt.slice(0, 80))}`;
+        const wsResp = await fetch(wikiSearchUrl, {
+          headers: { 'User-Agent': 'LatticeOSINT/1.0 (+https://vercel.app)' },
+          signal: AbortSignal.timeout(1800),
+        }).catch(() => null);
+        const wsJson = wsResp?.ok ? await wsResp.json().catch(() => null) : null;
+        topTitle = wsJson?.query?.search?.[0]?.title || '';
+        if (topTitle && Date.now() - routeStartMs < 7800) {
+          const sumResp = await fetch(
+            `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle.replace(/\s+/g, '_'))}`,
+            {
+              headers: { 'User-Agent': 'LatticeOSINT/1.0 (+https://vercel.app)' },
+              signal: AbortSignal.timeout(1800),
+            },
+          ).catch(() => null);
+          if (sumResp?.ok) {
+            const sumJson = await sumResp.json().catch(() => null);
+            wikiExtract = String(sumJson?.extract || '').trim();
+            wikiDesc = String(sumJson?.description || '').trim();
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
 
     const synthSections = [
       wikiExtract

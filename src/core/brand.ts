@@ -1,61 +1,56 @@
 /**
- * Bespoke architectural LATTICE monogram crest:
- * Faceted hexagonal geodesic lattice frame, meridian aperture, and prismatic VIBGYOR core.
+ * Custom LATTICE interlocking hexagonal-diamond geometric crest
+ * matching the user-provided brand identity (adaptable to dark/light headers).
  */
-export function renderLatticeEmblemSvg(size = 24, idSuffix = 'nav', animated = true): string {
-  const gA = `latticeBladeA_${idSuffix}`;
-  const gB = `latticeBladeB_${idSuffix}`;
+export function renderLatticeEmblemSvg(size = 24, _idSuffix = 'nav', animated = true): string {
   const animCls = animated ? 'emblem-animated' : '';
   return `
-    <svg class="lattice-emblem ${animCls}" width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="${gA}" x1="10" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#ff4fa3" />
-          <stop offset="45%" stop-color="#facc15" />
-          <stop offset="75%" stop-color="#22e58b" />
-          <stop offset="100%" stop-color="#a855f7" />
-        </linearGradient>
-        <linearGradient id="${gB}" x1="54" y1="8" x2="10" y2="56" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#22e58b" stop-opacity="0.95" />
-          <stop offset="50%" stop-color="#ff4fa3" stop-opacity="0.7" />
-          <stop offset="100%" stop-color="#a855f7" stop-opacity="0.45" />
-        </linearGradient>
-      </defs>
-
-      <!-- Outer precision chamfered hexagon -->
-      <polygon
+    <svg class="lattice-emblem ${animCls}" width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+      <!-- Outer chamfered hexagonal clasps (left & right split brackets) -->
+      <path
         class="emblem-hex"
-        points="32,4 56,18 56,46 32,60 8,46 8,18"
-        stroke="url(#${gA})"
-        stroke-width="2.1"
-        stroke-linejoin="round"
-        fill="rgba(16, 13, 24, 0.72)"
+        fill="currentColor"
+        d="M32 18.5 L14 29 L14 46.5 L23.5 41 L23.5 34.5 L32 29.5 Z
+           M14 53.5 L14 71 L32 81.5 L32 70.5 L23.5 65.5 L23.5 48 Z
+           M68 18.5 L86 29 L86 46.5 L76.5 41 L76.5 34.5 L68 29.5 Z
+           M86 53.5 L86 71 L68 81.5 L68 70.5 L76.5 65.5 L76.5 48 Z"
       />
 
-      <!-- Inner isometric structural lattice struts forming a clean 3D cube-meridian L-crest -->
+      <!-- Interlocking diamond infinity-8 perimeter + lower dark struts -->
       <path
         class="emblem-struts"
-        d="M32 4 V32 M32 32 L56 18 M32 32 L8 18 M32 32 V60"
-        stroke="url(#${gB})"
-        stroke-width="1.5"
-        stroke-linecap="round"
-      />
-      <polygon
-        points="32,14 48,23 48,41 32,50 16,41 16,23"
-        stroke="rgba(250, 204, 21, 0.42)"
-        stroke-width="1.2"
-        fill="rgba(255, 79, 163, 0.08)"
+        fill="currentColor"
+        fill-rule="evenodd"
+        d="M50 7 L68 17.5 L68 30 L56 37 L50 40.5 L44 37 L32 30 L32 17.5 Z
+           M50 16.5 L40 22.5 L50 28.5 L60 22.5 Z
+           M50 59.5 L56 63 L68 70 L68 82.5 L50 93 L32 82.5 L32 70 L44 63 Z
+           M50 71.5 L40 77.5 L50 83.5 L60 77.5 Z"
       />
 
-      <!-- Sculpted 'L' meridian notch & focal node -->
+      <!-- Central hollow frame & diagonal side structural bars -->
       <path
-        d="M25 22 V39 H41"
-        stroke="#f8fafc"
-        stroke-width="2.6"
-        stroke-linecap="square"
-        stroke-linejoin="miter"
+        fill="currentColor"
+        d="M50 38.5 L65 47.5 L65 52.5 L50 61.5 L35 52.5 L35 47.5 Z
+           M50 43.2 L39.5 50 L50 56.8 L60.5 50 Z"
+        fill-rule="evenodd"
       />
-      <circle class="emblem-focus-node" cx="41" cy="39" r="2.8" fill="#22e58b" />
+      <path
+        fill="currentColor"
+        d="M25.5 56 L38.5 48.5 L38.5 53 L25.5 60.5 Z
+           M74.5 56 L61.5 48.5 L61.5 53 L74.5 60.5 Z"
+      />
+
+      <!-- Electric cobalt focal diamond & angled side wings -->
+      <polygon
+        class="emblem-focus-node"
+        points="50,45.2 58.2,50 50,54.8 41.8,50"
+        fill="#1a6bff"
+      />
+      <path
+        d="M25.5 36 L35.5 41.8 L35.5 47.2 L25.5 41.4 Z
+           M74.5 36 L64.5 41.8 L64.5 47.2 L74.5 41.4 Z"
+        fill="#1a6bff"
+      />
     </svg>
-  `;
+  `.trim();
 }

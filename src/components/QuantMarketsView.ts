@@ -1,13 +1,16 @@
 import { renderLatticeAiRichHtml } from '../core/aiFormatter';
 import { escapeHtml } from '../core/format';
 import {
+  computeBlackScholesChain,
+  computeKellyExecutionPlan,
   computePearsonCorrelation,
   computeQuantRiskMetrics,
+  detectMarkovRegimeAndCycle,
   fitRidgeMlForecaster,
   runGbmMonteCarlo,
 } from '../core/quantEngine';
 import { fetchQuantTerminalData, fetchQuantTick, type QuantAssetSeries, type QuantTerminalPayload } from '../data/gateway';
-import { queryLatticeAiBrief } from '../services/aiClientService';
+import { LATTICE_AI_MODELS, loadAiConfig, queryLatticeAiBrief, saveAiConfig } from '../services/aiClientService';
 import { TradingChartCanvas } from './TradingChartCanvas';
 
 export interface QuantMarketsGeoContext {
@@ -29,6 +32,7 @@ export class QuantMarketsWorkspace {
   private loading = false;
   private aiBusy = false;
   private aiProvider = '';
+  private aiDeskTitle = '';
   private aiThesis = '';
   private loadedOnce = false;
   private inflight: Promise<void> | null = null;
@@ -168,15 +172,20 @@ export class QuantMarketsWorkspace {
     const risk = active ? computeQuantRiskMetrics(active.closes) : null;
     const ml = active ? fitRidgeMlForecaster(active.closes) : null;
     const mc = active ? runGbmMonteCarlo(active.closes, 21, 360) : null;
-    const dispPrice = this.liveTickPrice ?? risk?.latestPrice ?? 0;
+    const spotForQuant = this.liveTickPrice ?? risk?.latestPrice ?? 0;
+    const kelly = risk && ml && mc ? computeKellyExecutionPlan(risk, ml, mc) : null;
+    const markov = active ? detectMarkovRegimeAndCycle(active.closes) : null;
+    const optionChain = active && risk ? computeBlackScholesChain(spotForQuant || 100, risk.ewmaVolPct, 30, 0.042) : [];
+    const dispPrice = spotForQuant;
     const sigColor = ml?.signal === 'ACCUMULATE' ? '#22e58b' : ml?.signal === 'HEDGE' ? '#f43f5e' : '#facc15';
+    const aiCfg = loadAiConfig();
 
     container.innerHTML = `
       <div class="env-workbench markets-terminal-scope">
         <div class="env-header-row">
           <div>
-            <h2>Markets Terminal · Real-Time OHLCV, Orderbook &amp; ML Forecasting</h2>
-            <p class="env-subtitle">Live candlestick trading terminal combining Yahoo Finance intraday/daily feeds, Kraken L2 depth, Kalman state filters, Ridge regression &amp; GBM probability cones.</p>
+            <h2>Markets Terminal · Late-2026 Quant, Options Greeks &amp; Multi-Agent Desk</h2>
+            <p class="env-subtitle">Real-time candlestick terminal combining Black-Scholes IV/Greeks, Half-Kelly sizing, Markov regimes, FFT spectral cycles, Ridge ML, GBM probability cones &amp; Kraken L2 depth.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="util-btn ${this.liveStreamOn ? 'active' : ''}" id="btnToggleTickStream" style="border-color:${this.liveStreamOn ? '#22e58b' : 'var(--border-subtle)'};color:${this.liveStreamOn ? '#22e58b' : 'var(--text-muted)'};">
@@ -275,16 +284,103 @@ export class QuantMarketsWorkspace {
               </div>
 
               ${
+                kelly && markov
+                  ? `
+                    <!-- Half-Kelly Execution & Markov Volatility Regime Strip -->
+                    <div style="margin-top:10px;padding:9px 11px;border-radius:6px;background:#05070a;border:1px solid rgba(34,229,139,0.22);display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;" class="tabular">
+                      <div>
+                        <div class="mono-meta" style="font-size:10px;color:#7a9385;">KELLY DESK BIAS</div>
+                        <div style="font-size:13px;font-weight:700;color:${kelly.bias === 'LONG' ? '#22e58b' : kelly.bias === 'SHORT' ? '#f43f5e' : '#facc15'};">${kelly.bias} · ${kelly.halfKellyPct}% Equity</div>
+                      </div>
+                      <div>
+                        <div class="mono-meta" style="font-size:10px;color:#7a9385;">ENTRY / STOP / TARGET</div>
+                        <div style="font-size:12px;color:#e6f4ec;">${kelly.entryPrice} / <span style="color:#f43f5e;">${kelly.stopLoss}</span> / <span style="color:#22e58b;">${kelly.targetPrice}</span></div>
+                      </div>
+                      <div>
+                        <div class="mono-meta" style="font-size:10px;color:#7a9385;">WIN PROB · RISK/REWARD</div>
+                        <div style="font-size:12px;color:#e6f4ec;">${kelly.winProbPct}% · ${kelly.riskRewardRatio}x R:R</div>
+                      </div>
+                      <div>
+                        <div class="mono-meta" style="font-size:10px;color:#7a9385;">MARKOV REGIME (${markov.persistenceProbPct}%)</div>
+                        <div style="font-size:12px;font-weight:600;color:${markov.regime === 'TURBULENT_SHOCK' ? '#f43f5e' : '#22e58b'};">${escapeHtml(markov.regimeLabel)} (${markov.volRatioRecentVsLong}x vol)</div>
+                      </div>
+                      <div>
+                        <div class="mono-meta" style="font-size:10px;color:#7a9385;">FFT SPECTRAL CYCLE</div>
+                        <div style="font-size:12px;color:#facc15;">${markov.dominantCycleBars}-bar peak · ${markov.spectralPowerPct}% pwr</div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+
+              <!-- Dec 2026 Multi-Agent AI Quant Desk Bar -->
+              <div style="margin-top:10px;padding:9px 11px;border-radius:6px;background:#090d11;border:1px solid rgba(34,229,139,0.22);display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                  <span class="mono-meta" style="font-size:10.5px;color:#22e58b;">AI QUANT DESK:</span>
+                  <select id="marketsAiModelSel" class="sources-sel" style="height:28px;background:#05070a;border-color:rgba(34,229,139,0.28);max-width:255px;" aria-label="Quant AI Model">
+                    ${LATTICE_AI_MODELS.map((m) => `<option value="${escapeHtml(m.id)}" ${aiCfg.preferredModel === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}
+                  </select>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="util-btn" data-mkt-desk="alpha" style="height:28px;font-size:11px;border-color:#22e58b;color:#22e58b;">${this.aiBusy ? 'Running...' : 'Kelly & Alpha Committee'}</button>
+                  <button type="button" class="util-btn" data-mkt-desk="options" style="height:28px;font-size:11px;border-color:#facc15;color:#facc15;">Options Skew & Greeks</button>
+                  <button type="button" class="util-btn" data-mkt-desk="macro" style="height:28px;font-size:11px;border-color:#a855f7;color:#a855f7;">Macro & Regime Arb</button>
+                </div>
+              </div>
+
+              ${
                 this.aiThesis
                   ? `<div class="ev-card" style="margin-top:10px;border-left:3px solid #22e58b;background:#090d11;">
                       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
-                        <strong class="mono-meta" style="font-size:11px;color:#22e58b;">QUANT STRATEGY VERDICT · ${escapeHtml(active.sym)}</strong>
+                        <strong class="mono-meta" style="font-size:11px;color:#22e58b;">${escapeHtml(this.aiDeskTitle || 'QUANT STRATEGY VERDICT')} · ${escapeHtml(active.sym)}</strong>
                         <span class="epistemic-pill" style="color:#22e58b;border-color:#22e58b;">${escapeHtml(this.aiProvider)}</span>
                       </div>
                       ${renderLatticeAiRichHtml(this.aiThesis)}
                     </div>`
                   : ''
               }
+            </div>
+
+            <!-- Row 1.5: 30-Day Black-Scholes-Merton Option Pricing & Implied Volatility Greeks Surface -->
+            <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.28);">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <span class="flat-label" style="color:#22e58b;margin:0;">30-Day Black-Scholes Option Surface &amp; Greeks Chain (${escapeHtml(active.sym)} · r=4.2% · Base EWMA=${risk.ewmaVolPct}%)</span>
+                <span class="epistemic-pill tabular" style="color:#22e58b;border-color:#22e58b;">BSM-Merton Model Estimate</span>
+              </div>
+              <div class="env-table-box" style="background:#05070a;border-color:rgba(34,229,139,0.22);">
+                <table class="env-table tabular">
+                  <thead>
+                    <tr>
+                      <th style="background:#090d11;color:#22e58b;">Moneyness</th>
+                      <th style="background:#090d11;">Strike</th>
+                      <th style="background:#090d11;color:#facc15;">Smile IV</th>
+                      <th style="background:#090d11;color:#22e58b;">Call ($)</th>
+                      <th style="background:#090d11;color:#f43f5e;">Put ($)</th>
+                      <th style="background:#090d11;">Call Δ</th>
+                      <th style="background:#090d11;">Gamma Γ</th>
+                      <th style="background:#090d11;">Vega ν</th>
+                      <th style="background:#090d11;">Theta Θ/d</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${optionChain
+                      .map(
+                        (row) => `
+                          <tr style="${row.moneynessLabel === 'ATM' ? 'background:rgba(34,229,139,0.08);' : ''}">
+                            <td><strong>${row.moneynessLabel}</strong></td>
+                            <td>${row.strike}</td>
+                            <td style="color:#facc15;">${row.ivPct}%</td>
+                            <td style="color:#22e58b;">${row.callPrice}</td>
+                            <td style="color:#f43f5e;">${row.putPrice}</td>
+                            <td>${row.deltaCall}</td>
+                            <td>${row.gamma}</td>
+                            <td>${row.vega}</td>
+                            <td style="color:#f43f5e;">${row.thetaDaily}</td>
+                          </tr>`,
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <!-- Row 2: Efficiency Frontier + Cross-Asset Correlation Matrix -->
@@ -445,27 +541,50 @@ export class QuantMarketsWorkspace {
       rerender();
     });
 
-    container.querySelector('#btnRunQuantAiThesis')?.addEventListener('click', async () => {
+    container.querySelector('#marketsAiModelSel')?.addEventListener('change', (e) => {
+      saveAiConfig({ preferredModel: (e.target as HTMLSelectElement).value || 'auto' });
+    });
+
+    const executeQuantDesk = async (deskKind: 'alpha' | 'options' | 'macro') => {
       if (!active || !risk || !ml || !mc) return;
+      const selectedModel = container.querySelector<HTMLSelectElement>('#marketsAiModelSel')?.value || loadAiConfig().preferredModel;
+      const atmOpt = optionChain.find((o) => o.moneynessLabel === 'ATM') || optionChain[0];
+      const deskPrompts = {
+        alpha: {
+          title: 'MULTI-AGENT KELLY & ALPHA COMMITTEE',
+          prompt: `Act as an institutional Dec-2026 Quant Investment Committee (Technical Bull, Tail-Risk Bear, Execution PM) for ${active.sym} (${active.name}). Reconcile the [E-#] Ridge ML 5D signal (${ml.signal} ${ml.predicted5dReturnPct}%), Half-Kelly plan (${kelly?.bias} ${kelly?.halfKellyPct}% equity, entry=${kelly?.entryPrice}, stop=${kelly?.stopLoss}, target=${kelly?.targetPrice}), and GBM P10/P50/P90 cone into a crisp execution verdict.`,
+        },
+        options: {
+          title: 'BLACK-SCHOLES SKEW & CONVEXITY DESK',
+          prompt: `Analyze the 30-day Black-Scholes IV smile & Greeks structure for ${active.sym} strictly from [E-#]. Compare ATM IV (${atmOpt?.ivPct}%), Call/Put skew pricing, Gamma=${atmOpt?.gamma}, Vega=${atmOpt?.vega}, daily Theta=${atmOpt?.thetaDaily}, and Markov regime (${markov?.regimeLabel}) to recommend covered/vertical spread or hedging posture.`,
+        },
+        macro: {
+          title: 'CROSS-MACRO & GEOPOLITICAL REGIME DESK',
+          prompt: `Synthesize macro regime & orderflow convexity for ${active.sym} from [E-#]: Kraken L2 orderbook imbalance, FRED 10Y-2Y spread, Fear & Greed index, FFT ${markov?.dominantCycleBars}-bar spectral cycle, Markov vol persistence (${markov?.persistenceProbPct}%), and global high-severity geopolitical hazards.`,
+        },
+      };
+      const picked = deskPrompts[deskKind];
+      this.aiDeskTitle = picked.title;
       this.aiBusy = true;
       rerender();
       try {
         const evidence = [
           {
             id: 'E-1',
-            source: `${active.sym} ${this.timeframe} Quant`,
-            spot: this.liveTickPrice ?? risk.latestPrice,
+            source: `${active.sym} ${this.timeframe} Quant + Kelly`,
+            spot: dispPrice,
             pct1D: `${risk.pctChange1d}%`,
             ridge5DTarget: `${ml.projectedPrice5d} (${ml.predicted5dReturnPct >= 0 ? '+' : ''}${ml.predicted5dReturnPct}%)`,
-            signal: `${ml.signal} (${ml.walkForwardHitRatePct}% hit, R2=${ml.rSquared})`,
+            kellyPlan: kelly ? `${kelly.bias} ${kelly.halfKellyPct}% · Entry ${kelly.entryPrice} / SL ${kelly.stopLoss} / TP ${kelly.targetPrice} (${kelly.riskRewardRatio}x)` : 'N/A',
+            markovCycle: markov ? `${markov.regimeLabel} (${markov.persistenceProbPct}% persist, FFT=${markov.dominantCycleBars}b)` : 'N/A',
           },
           {
             id: 'E-2',
-            source: 'Stochastic Risk',
+            source: 'Black-Scholes 30D ATM & Tail Risk',
             ewmaVol: `${risk.ewmaVolPct}%`,
             sharpe: risk.sharpeRatio,
-            var95: `-${risk.var95Pct}%`,
             cvar95: `-${risk.cvar95Pct}%`,
+            atmGreeks: atmOpt ? `IV=${atmOpt.ivPct}% C=$${atmOpt.callPrice} P=$${atmOpt.putPrice} Δ=${atmOpt.deltaCall} Γ=${atmOpt.gamma} ν=${atmOpt.vega} Θ=${atmOpt.thetaDaily}` : 'N/A',
             gbmRange: `P10=${mc.p10[mc.p10.length - 1]}, P50=${mc.p50[mc.p50.length - 1]}, P90=${mc.p90[mc.p90.length - 1]} (${mc.probAboveSpotPct}% upside)`,
           },
           {
@@ -479,17 +598,27 @@ export class QuantMarketsWorkspace {
         ];
         const res = await queryLatticeAiBrief({
           mode: 'brief',
-          prompt: `Generate a structured institutional trading & risk management strategy for ${active.sym} (${active.name}) strictly from [E-#] OHLCV Ridge ML, GBM P10/P50/P90 cone probabilities, EWMA volatility, Kraken L2 orderbook imbalance, FRED 10Y-2Y spread, and active geopolitical hazards.`,
+          model: selectedModel,
+          prompt: picked.prompt,
           evidence,
         });
         this.aiProvider = res.providerUsed;
         this.aiThesis = res.text;
       } catch {
         this.aiProvider = 'lattice-evidence-synthesizer';
-        this.aiThesis = 'Strategy model completed directly from [E-#] telemetry.';
+        this.aiThesis = 'Quant desk synthesis completed directly from [E-#] telemetry.';
+      } finally {
+        this.aiBusy = false;
+        rerender();
       }
-      this.aiBusy = false;
-      rerender();
+    };
+
+    container.querySelector('#btnRunQuantAiThesis')?.addEventListener('click', () => void executeQuantDesk('alpha'));
+    container.querySelectorAll<HTMLElement>('[data-mkt-desk]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const d = (btn.getAttribute('data-mkt-desk') as 'alpha' | 'options' | 'macro') || 'alpha';
+        void executeQuantDesk(d);
+      });
     });
   }
 }

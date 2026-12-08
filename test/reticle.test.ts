@@ -1515,12 +1515,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(globeTs).toContain('World_Boundaries_and_Places');
     expect(globeTs).toContain('World_Transportation');
 
-    const heroTs = fs.readFileSync(path.join(ROOT, 'src/components/LandingHero.ts'), 'utf8');
+    const heroExists = fs.existsSync(path.join(ROOT, 'src/components/LandingHero.ts'));
     const brandTs = fs.readFileSync(path.join(ROOT, 'src/core/brand.ts'), 'utf8');
     const wireTs = fs.readFileSync(path.join(ROOT, 'src/components/NewsDropFeed.ts'), 'utf8');
-    expect(heroTs).toContain('heroParallaxBg');
-    expect(heroTs).toContain('latticeBootLoader');
+    expect(heroExists).toBe(false);
     expect(brandTs).toContain('renderLatticeEmblemSvg');
+    expect(brandTs).toContain('#1a6bff');
     expect(wireTs).toContain('live_wire');
     expect(wireTs).toContain('just-dropped');
   });
@@ -1895,6 +1895,48 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const vxTs = fs.readFileSync(path.join(ROOT, 'src/components/VideoExplorerDrawer.ts'), 'utf8');
     expect(vxTs).toContain('READY · HLS');
     expect(vxTs).not.toContain('Static JPEG/snapshot substitution');
+  });
+
+  it('Dec 2026 Quant BSM Options/Kelly/Markov Engines, Fast Non-Blocking Investigate & Custom Crest', async () => {
+    const q = await import('../src/core/quantEngine');
+    const closes = Array.from({ length: 50 }, (_, i) => 120 * Math.exp(i * 0.004 + Math.sin(i * 0.45) * 0.015));
+    const risk = q.computeQuantRiskMetrics(closes);
+    const ml = q.fitRidgeMlForecaster(closes);
+    const mc = q.runGbmMonteCarlo(closes, 16, 200);
+    const chain = q.computeBlackScholesChain(risk.latestPrice, risk.ewmaVolPct || 28, 30, 0.042);
+
+    expect(chain.length).toBe(5);
+    const atm = chain.find((r) => r.moneynessLabel === 'ATM');
+    expect(atm).toBeDefined();
+    expect(atm!.callPrice).toBeGreaterThan(0);
+    expect(atm!.putPrice).toBeGreaterThan(0);
+    expect(atm!.deltaCall).toBeGreaterThan(0.45);
+    expect(atm!.deltaCall).toBeLessThan(0.68);
+    expect(atm!.gamma).toBeGreaterThan(0);
+    expect(atm!.vega).toBeGreaterThan(0);
+    expect(atm!.thetaDaily).toBeLessThan(0);
+
+    const kelly = q.computeKellyExecutionPlan(risk, ml, mc);
+    expect(['LONG', 'SHORT', 'FLAT']).toContain(kelly.bias);
+    expect(kelly.riskRewardRatio).toBeGreaterThan(1);
+
+    const markov = q.detectMarkovRegimeAndCycle(closes);
+    expect(['CALM_TREND', 'RANGE_COMPRESSION', 'TURBULENT_SHOCK']).toContain(markov.regime);
+    expect(markov.persistenceProbPct).toBeGreaterThanOrEqual(50);
+    expect(markov.dominantCycleBars).toBeGreaterThanOrEqual(4);
+
+    const invTs = fs.readFileSync(path.join(ROOT, 'src/components/InvestigateView.ts'), 'utf8');
+    expect(invTs).not.toContain('if (this.inflightLoad) await this.inflightLoad');
+    expect(invTs).toContain('invAiQuickModelSel');
+
+    const aiSvc = fs.readFileSync(path.join(ROOT, 'src/services/aiClientService.ts'), 'utf8');
+    expect(aiSvc).toContain('llm7/gemini-4-neon');
+    expect(aiSvc).toContain('llm7/claude-opus-5-5');
+    expect(aiSvc).toContain('pollinations/openai-fast');
+
+    const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    expect(handlers).toContain('routeStartMs');
+    expect(handlers).toContain('gemini-4-neon');
   });
 });
 
