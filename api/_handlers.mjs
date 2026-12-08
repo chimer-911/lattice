@@ -2186,20 +2186,25 @@ export async function handleV1Api(req, res) {
       }
     }
 
-    const visionRoutes = [
-      { name: 'llm7/gemma4:31b', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'gemma4:31b' },
-      { name: 'pollinations/openai', host: 'pollinations.ai', endpoint: 'https://text.pollinations.ai/openai', model: 'openai' },
-      { name: 'llm7/minimax-m3', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'minimax-m3' },
-    ];
+    const visionRoutes = headerKey
+      ? [
+          { name: 'llm7/gemma4:31b', host: 'llm7.io', endpoint: 'https://api.llm7.io/v1/chat/completions', model: 'gemma4:31b', key: headerKey },
+          { name: 'pollinations/openai', host: 'pollinations.ai', endpoint: 'https://text.pollinations.ai/openai', model: 'openai', key: '' },
+        ]
+      : [
+          { name: 'pollinations/openai', host: 'pollinations.ai', endpoint: 'https://text.pollinations.ai/openai', model: 'openai', key: '' },
+        ];
     for (const rt of visionRoutes) {
       if ((upstreamCooldownUntil.get(`llm:${rt.host}`) || 0) > Date.now()) {
         attempts.push({ provider: rt.name, status: 'cooldown' });
         continue;
       }
       try {
+        const hdrs = { 'Content-Type': 'application/json' };
+        if (rt.key) hdrs.Authorization = `Bearer ${rt.key}`;
         const r = await fetch(rt.endpoint, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: hdrs,
           body: JSON.stringify({
             model: rt.model,
             messages: [
@@ -2218,7 +2223,7 @@ export async function handleV1Api(req, res) {
             max_tokens: 320,
             temperature: 0.2,
           }),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(4800),
         });
         if (r.status === 429 || r.status === 402) {
           upstreamCooldownUntil.set(`llm:${rt.host}`, Date.now() + 20000);

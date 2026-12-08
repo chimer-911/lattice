@@ -80,7 +80,7 @@ export function renderLiveVideoIntelBody(
       <span class="mono-meta" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(res.providerUsed)}</span>
     </div>
     <div style="font-size:12px;color:var(--text-primary);line-height:1.5;margin-bottom:6px;">
-      ${escapeHtml(res.summaryText)}
+      ${renderLatticeAiRichHtml(res.summaryText)}
     </div>
     ${px ? `
       <div class="hls-intel-metrics tabular">

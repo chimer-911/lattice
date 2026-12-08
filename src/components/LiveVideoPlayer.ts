@@ -49,6 +49,7 @@ export class LiveHlsPlayerController {
   private bufferingDebounceTimer: number | null = null;
   private lastPlayheadTime = -1;
   private stalledTicks = 0;
+  private hasRenderedFirstFrame = false;
 
   constructor(container: HTMLElement, opts: LiveHlsPlayerOptions) {
     this.container = container;
@@ -89,6 +90,7 @@ export class LiveHlsPlayerController {
   retry(): void {
     if (this.destroyed) return;
     this.retryCount = 0;
+    this.hasRenderedFirstFrame = false;
     this.activeUrl = this.opts.proxiedUrl;
     this.triedProxyFallback = true;
     this.clearTimers();
@@ -242,6 +244,9 @@ export class LiveHlsPlayerController {
         window.clearTimeout(this.bufferingDebounceTimer);
         this.bufferingDebounceTimer = null;
       }
+      if (this.videoEl.videoWidth > 0 && this.videoEl.readyState >= 2) {
+        this.hasRenderedFirstFrame = true;
+      }
       this.retryCount = 0;
       this.stalledTicks = 0;
       if (this.playBtn) this.playBtn.textContent = 'Pause';
@@ -273,7 +278,7 @@ export class LiveHlsPlayerController {
         if (!this.destroyed && this.videoEl && !this.videoEl.paused && this.videoEl.readyState < 3) {
           this.setHealth('BUFFERING', msg);
         }
-      }, 1200);
+      }, 1500);
     };
 
     v.addEventListener('waiting', () => {
@@ -445,9 +450,10 @@ export class LiveHlsPlayerController {
       this.updateTelemetryText();
       const v = this.videoEl;
       if (!this.destroyed && v && !v.paused && this.hlsInstance) {
+        if (v.videoWidth > 0 && v.readyState >= 2) this.hasRenderedFirstFrame = true;
         if (v.currentTime === this.lastPlayheadTime && v.currentTime > 0) {
           this.stalledTicks++;
-          if (this.stalledTicks >= 5) {
+          if (this.stalledTicks >= 3) {
             this.stalledTicks = 0;
             const livePos = this.hlsInstance.liveSyncPosition;
             if (typeof livePos === 'number' && Number.isFinite(livePos) && Math.abs(livePos - v.currentTime) > 1.5) {
@@ -497,7 +503,9 @@ export class LiveHlsPlayerController {
       this.statusTextEl.textContent = message;
     }
     if (this.overlayEl) {
-      if (next === 'LIVE') {
+      const isTerminal = next === 'OFFLINE' || next === 'ACCESS RESTRICTED' || next === 'UNAVAILABLE';
+      const hideOverlay = next === 'LIVE' || (this.hasRenderedFirstFrame && !isTerminal);
+      if (hideOverlay) {
         this.overlayEl.setAttribute('hidden', 'true');
       } else {
         this.overlayEl.removeAttribute('hidden');

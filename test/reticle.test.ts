@@ -1664,7 +1664,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
       },
     });
     expect(blocked.authorized).toBe(false);
-    expect(blocked.providerUsed).toBe('policy-guard');
+    expect(blocked.providerUsed).toBe('Public Broadcast');
 
     const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
     expect(inspTs).toContain('btnAnalyzeLiveFrame');
@@ -1945,6 +1945,12 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(hlsTs).toContain('lowLatencyMode: false');
     expect(hlsTs).toContain('maxBufferLength: 24');
     expect(hlsTs).toContain('FRAG_BUFFERED');
+    expect(hlsTs).toContain('hasRenderedFirstFrame');
+
+    const vIntelTs = fs.readFileSync(path.join(ROOT, 'src/services/videoIntelligenceService.ts'), 'utf8');
+    expect(vIntelTs).toContain('classifyTacticalScanKind');
+    expect(vIntelTs).toContain('OpenAI Vision');
+    expect(vIntelTs).toContain('buildModeSpecificIntelligence');
 
     const monTs = fs.readFileSync(path.join(ROOT, 'src/components/MonitorView.ts'), 'utf8');
     expect(monTs).toContain('btnMonExtSync');
