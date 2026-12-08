@@ -673,3 +673,140 @@ export async function fetchEcbAndFredMulti(signal?: AbortSignal) {
     ),
   ]);
 }
+
+export interface MilSortieRecord {
+  hex: string;
+  flight: string;
+  reg: string;
+  typeCode: string;
+  role: string;
+  lat: number;
+  lon: number;
+  altFt: number | null;
+  gsKt: number | null;
+  track: number | null;
+  squawk: string;
+  nic: number | null;
+  nacp: number | null;
+  ewDegraded: boolean;
+}
+
+export interface MilAdsbIntel {
+  source: string;
+  totalActive: number;
+  geolocatedCount: number;
+  ewDegradedCount: number;
+  byRole: Record<string, number>;
+  ewZones: MilSortieRecord[];
+  sorties: MilSortieRecord[];
+  degraded?: boolean;
+}
+
+export async function fetchMilAdsbIntel(signal?: AbortSignal): Promise<MilAdsbIntel> {
+  const res = await jsonGet<{ data?: MilAdsbIntel } & MilAdsbIntel>('/api/v1/mil_adsb', 10000, signal);
+  return res?.data || res;
+}
+
+export async function fetchSecFilingsIntel(q: string, forms = '8-K,10-K,4', signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+    `/api/v1/sec_filings?q=${encodeURIComponent(q)}&forms=${encodeURIComponent(forms)}`,
+    10000,
+    signal,
+  );
+  return (res?.data || res) as {
+    query: string;
+    totalHits: number;
+    filings: Array<{ id: string; company: string; form: string; fileDate: string; items: string[]; url: string }>;
+    treasuryDebt: { recordDate: string; totalPublicDebtUsd: number; debtHeldByPublicUsd: number } | null;
+  };
+}
+
+export async function fetchGleifEntityIntel(q: string, signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+    `/api/v1/gleif_entity?q=${encodeURIComponent(q)}`,
+    9000,
+    signal,
+  );
+  return (res?.data || res) as {
+    query: string;
+    count: number;
+    entities: Array<{
+      lei: string;
+      legalName: string;
+      jurisdiction: string;
+      status: string;
+      category: string;
+      city: string;
+      country: string;
+      bic: string[];
+      parentLink: string | null;
+      ultimateParentLink: string | null;
+    }>;
+  };
+}
+
+export async function fetchUsaspendingIntel(q = 'defense', signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+    `/api/v1/usaspending?q=${encodeURIComponent(q)}`,
+    11000,
+    signal,
+  );
+  return (res?.data || res) as {
+    query: string;
+    awards: Array<{ awardId: string; recipient: string; amountUsd: number; agency: string; description: string }>;
+    degraded?: boolean;
+  };
+}
+
+export async function fetchCyberFusionIntel(cve = '', resource = '1.1.1.0/24', signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+    `/api/v1/cyber_fusion?cve=${encodeURIComponent(cve)}&resource=${encodeURIComponent(resource)}`,
+    10000,
+    signal,
+  );
+  return (res?.data || res) as {
+    enrichedCves: Array<{ cve: string; vendor: string; product: string; ransomware: string; epssPct: number | null; percentilePct: number | null }>;
+    feodoActiveC2Count: number;
+    feodoSample: Array<{ ip: string; port: number; malware: string; country: string }>;
+    bgpStatus: { resource: string; origins: string[]; v4PeersSeeing: number | null; v4PeersTotal: number | null; lessSpecifics: number };
+  };
+}
+
+export async function fetchSafecastRadIntel(lat?: number, lon?: number, signal?: AbortSignal) {
+  const qs = Number.isFinite(lat) && Number.isFinite(lon) ? `?lat=${lat}&lon=${lon}` : '';
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(`/api/v1/safecast_rad${qs}`, 9000, signal);
+  return (res?.data || res) as {
+    peakUSvPerHr: number | null;
+    readingsCount: number;
+    readings: Array<{ id: number; lat: number; lon: number; rawValue: number; unit: string; uSvPerHr: number; elevated: boolean; capturedAt: string }>;
+    airPlume: { pm2_5?: number; pm10?: number; nitrogen_dioxide?: number; sulphur_dioxide?: number; ozone?: number; dust?: number; us_aqi?: number; uv_index?: number } | null;
+  };
+}
+
+export async function fetchGoesXrayIntel(signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>('/api/v1/goes_xray', 9000, signal);
+  return (res?.data || res) as {
+    satellite: number;
+    currentClass: string;
+    currentFlux: number | null;
+    peak24hClass: string;
+    peak24hTime: string | null;
+    radioBlackoutScale: string;
+    hfCutoffMhz: number;
+    sampleCount: number;
+  };
+}
+
+export async function fetchChokepointPhysicsIntel(corridor = 'hormuz', signal?: AbortSignal) {
+  const res = await jsonGet<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+    `/api/v1/chokepoint_physics?corridor=${encodeURIComponent(corridor)}`,
+    9000,
+    signal,
+  );
+  return (res?.data || res) as {
+    corridorName: string;
+    marine: { waveHeightM: number | null; wavePeriodS: number | null; swellHeightM: number | null; waveDirDeg: number | null; wavePowerKwPerMeter: number; seaStateAlert: boolean };
+    hydrology: { peakDischargeM3s: number | null; baselineMeanM3s: number | null; surgeRatio: number | null };
+    pharmaRecalls: Array<{ recallNumber: string; classification: string; firm: string; product: string; reason: string; reportDate: string }>;
+  };
+}

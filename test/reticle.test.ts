@@ -336,7 +336,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
     }
 
     const tokensCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-tokens.css'), 'utf8');
-    expect(tokensCss).toContain('#0d1117');
+    expect(tokensCss).toContain('#0b0d13');
     expect(tokensCss).toContain(':focus-visible');
   });
 
@@ -1785,7 +1785,45 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(cmdTs).toContain('btnCmdAiExecute');
     expect(cmdTs).toContain('cmd-sensor-grid');
     expect(orchTs).toContain('Number(p[3] || 0)');
-    expect(invTs).toContain('chgPct: `${q.chgPct}%`');
+    expect(invTs).toContain('data-ai-op="defense"');
+    expect(invTs).not.toContain('Ask AI Engine');
+  });
+
+  it('Enterprise Real-Time Intelligence Suite (8 Modules), VIBGYOR Multi-Color Theme, Click FX & Mobile Parity', () => {
+    const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    const gateway = fs.readFileSync(path.join(ROOT, 'src/data/gateway.ts'), 'utf8');
+    const invTs = fs.readFileSync(path.join(ROOT, 'src/components/InvestigateView.ts'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+    const tokensCss = fs.readFileSync(path.join(ROOT, 'src/styles/lattice-tokens.css'), 'utf8');
+    const mainTs = fs.readFileSync(path.join(ROOT, 'src/main.ts'), 'utf8');
+
+    for (const ep of ['mil_adsb', 'sec_filings', 'gleif_entity', 'usaspending', 'cyber_fusion', 'safecast_rad', 'goes_xray', 'chokepoint_physics']) {
+      expect(handlers).toContain(`type === '${ep}'`);
+    }
+    expect(gateway).toContain('fetchMilAdsbIntel');
+    expect(gateway).toContain('fetchSecFilingsIntel');
+    expect(gateway).toContain('fetchGleifEntityIntel');
+    expect(gateway).toContain('fetchUsaspendingIntel');
+    expect(gateway).toContain('fetchCyberFusionIntel');
+    expect(gateway).toContain('fetchSafecastRadIntel');
+    expect(gateway).toContain('fetchGoesXrayIntel');
+    expect(gateway).toContain('fetchChokepointPhysicsIntel');
+
+    expect(invTs).toContain('btnPlotMilGlobe');
+    expect(invTs).toContain('invSecForm');
+    expect(invTs).toContain('invGleifForm');
+    expect(invTs).toContain('invUsaForm');
+    expect(invTs).toContain('invCyberForm');
+    expect(invTs).toContain('invRadForm');
+    expect(invTs).toContain('invCorridorSel');
+
+    expect(tokensCss).toContain('--neon-pink: #ff4fa3');
+    expect(tokensCss).toContain('--neon-green: #22e58b');
+    expect(tokensCss).toContain('--neon-yellow: #facc15');
+    expect(tokensCss).not.toContain('#38bdf8');
+    expect(mainTs).toContain('lattice-click-ripple');
+    expect(shellTs).toContain('btnMobVideoExplorer');
+    expect(shellTs).toContain('btnMobSources');
   });
 });
 

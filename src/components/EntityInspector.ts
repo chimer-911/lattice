@@ -349,9 +349,9 @@ export function renderEntityInspectorTab(
         const ny = Math.round(cy + Math.sin(angle) * 66);
         const short = node.name.length > 18 ? `${node.name.slice(0, 16)}..` : node.name;
         return `
-          <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="rgba(114,159,207,0.45)" stroke-width="1.2" />
-          <circle cx="${nx}" cy="${ny}" r="4.5" fill="#4ea885" stroke="#0d1117" stroke-width="1" />
-          <text x="${nx}" y="${ny + (ny > cy ? 13 : -9)}" text-anchor="middle" fill="#b6c2d1" font-size="9">${escapeHtml(short)}</text>
+          <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="rgba(255,79,163,0.48)" stroke-width="1.3" />
+          <circle cx="${nx}" cy="${ny}" r="4.5" fill="#22e58b" stroke="#0b0d13" stroke-width="1" />
+          <text x="${nx}" y="${ny + (ny > cy ? 13 : -9)}" text-anchor="middle" fill="#cbbfe0" font-size="9">${escapeHtml(short)}</text>
         `;
       })
       .join('');
@@ -365,7 +365,7 @@ export function renderEntityInspectorTab(
               <div class="graph-svg-wrap">
                 <svg viewBox="0 0 320 192" width="100%" height="176" role="img" aria-label="Spatial relationships diagram">
                   ${svgNodes}
-                  <circle cx="${cx}" cy="${cy}" r="6.5" fill="#729fcf" stroke="#edf1f7" stroke-width="1.4" />
+                  <circle cx="${cx}" cy="${cy}" r="6.5" fill="#ff4fa3" stroke="#f6f4fb" stroke-width="1.5" />
                   <text x="${cx}" y="${cy + 16}" text-anchor="middle" fill="#edf1f7" font-size="10" font-weight="600">${escapeHtml(origin.label.slice(0, 22))}</text>
                 </svg>
               </div>
@@ -436,7 +436,7 @@ export function renderEntityInspectorTab(
           Static asset registries (WRI, Natural Earth) do not imply live operational status. Media or regional telemetry outside covered networks is explicitly omitted.
         </p>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="util-btn" id="btnRunAiBrief">${ctx.aiBrief?.loading ? 'Synthesizing...' : 'Explain with AI Engine'}</button>
+          <button type="button" class="util-btn" id="btnRunAiBrief">${ctx.aiBrief?.loading ? 'Synthesizing...' : 'Run Autonomous Risk Synthesis'}</button>
           <button type="button" class="util-btn" id="btnCopyBriefMd">Copy Markdown Brief</button>
           <button type="button" class="util-btn" id="btnSaveEntityView">Save Investigation</button>
         </div>
@@ -584,10 +584,10 @@ export function renderEntityInspectorTab(
                     type="text"
                     id="hlsQaInput"
                     class="hls-qa-input"
-                    placeholder="${auth ? 'Ask about lighting, traffic, or weather...' : 'Frame Q&A blocked on display-only broadcast'}"
+                    placeholder="${auth ? 'Optional mission focus (e.g. congestion, weather)...' : 'Frame ops blocked on display-only broadcast'}"
                     ${!auth ? 'disabled' : ''}
                   />
-                  <button type="button" class="util-btn" id="btnAskLiveFeed" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:26px;padding:0 9px;font-size:11px;">Ask</button>
+                  <button type="button" class="util-btn" id="btnAskLiveFeed" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:26px;padding:0 9px;font-size:11px;border-color:var(--neon-yellow);color:var(--neon-yellow);">Run Audit</button>
                 </div>
                 <div id="hlsIntelResultSlot" style="margin-top:8px;">
                   ${renderLiveVideoIntelBody(auth, Boolean(vIntel?.loading), vIntel?.result)}

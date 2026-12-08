@@ -1406,6 +1406,355 @@ export async function handleIntelProxy(req, res) {
       }
     }
 
+    if (type === 'mil_adsb') {
+      const urls = ['https://opendata.adsb.fi/api/v2/mil', 'https://api.adsb.lol/v2/mil'];
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { headers: { 'User-Agent': 'LatticeOSINT/2.0' }, signal: AbortSignal.timeout(7000) });
+          if (!r.ok) continue;
+          const json = await r.json();
+          const rawAc = Array.isArray(json.ac) ? json.ac : Array.isArray(json.aircraft) ? json.aircraft : [];
+          const classifyRole = (t = '') => {
+            const uType = String(t).toUpperCase();
+            if (/KC135|KC46|KC10|K35R|A332|A330|MRTT|IL78/.test(uType)) return 'Tanker / Refuel';
+            if (/RQ4|MQ9|RC135|R135|E3|E6|E8|P8|P3|U2|GLF|G550|E737|CL60|C12/.test(uType)) return 'ISR / Recon / AWACS';
+            if (/C17|C5|C130|C30J|A400|AN12|AN26|IL76|C295|C27/.test(uType)) return 'Strategic Airlift';
+            if (/F15|F16|F18|F22|F35|EUFI|RAFAL|T38|HAWK|M346|SU/.test(uType)) return 'Tactical / Fighter';
+            return 'Defense / State';
+          };
+          const sorties = [];
+          const ewZones = [];
+          const byRole = {};
+          for (const a of rawAc) {
+            if (!Number.isFinite(Number(a.lat)) || !Number.isFinite(Number(a.lon))) continue;
+            const role = classifyRole(a.t);
+            byRole[role] = (byRole[role] || 0) + 1;
+            const nic = typeof a.nic === 'number' ? a.nic : null;
+            const nacp = typeof a.nac_p === 'number' ? a.nac_p : null;
+            const ewDegraded = (nic !== null && nic < 6) || (nacp !== null && nacp < 7);
+            const item = {
+              hex: a.hex || '',
+              flight: String(a.flight || a.r || a.hex || 'MIL').trim(),
+              reg: a.r || '',
+              typeCode: a.t || 'UNK',
+              role,
+              lat: Number(a.lat),
+              lon: Number(a.lon),
+              altFt: typeof a.alt_baro === 'number' ? a.alt_baro : typeof a.alt_geom === 'number' ? a.alt_geom : null,
+              gsKt: typeof a.gs === 'number' ? Math.round(a.gs) : null,
+              track: typeof a.track === 'number' ? Math.round(a.track) : null,
+              squawk: a.squawk || '',
+              nic,
+              nacp,
+              ewDegraded,
+            };
+            sorties.push(item);
+            if (ewDegraded) ewZones.push(item);
+          }
+          sorties.sort((a, b) => (b.altFt || 0) - (a.altFt || 0));
+          return sendJson(res, 200, {
+            source: new URL(u).hostname,
+            totalActive: rawAc.length,
+            geolocatedCount: sorties.length,
+            ewDegradedCount: ewZones.length,
+            byRole,
+            ewZones: ewZones.slice(0, 25),
+            sorties: sorties.slice(0, 120),
+          }, 15);
+        } catch {}
+      }
+      return sendJson(res, 200, { degraded: true, totalActive: 0, geolocatedCount: 0, ewDegradedCount: 0, byRole: {}, ewZones: [], sorties: [] }, 20);
+    }
+
+    if (type === 'sec_filings') {
+      const searchQ = String(q.q || 'defense OR cybersecurity OR semiconductor').trim().slice(0, 120);
+      const forms = String(q.forms || '8-K,10-K,4').replace(/[^0-9A-Za-z,-]/g, '').slice(0, 32);
+      const ua = { 'User-Agent': 'LatticeOSINT/2.0 (contact@lattice-osint.dev)' };
+      const [eftsR, debtR] = await Promise.all([
+        fetch(`https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(searchQ)}&forms=${encodeURIComponent(forms)}`, { headers: ua, signal: AbortSignal.timeout(7000) }).catch(() => null),
+        fetch('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/debt_to_penny?page[size]=2&sort=-record_date', { signal: AbortSignal.timeout(5500) }).catch(() => null),
+      ]);
+      const eftsJ = eftsR?.ok ? await eftsR.json().catch(() => null) : null;
+      const debtJ = debtR?.ok ? await debtR.json().catch(() => null) : null;
+      const hits = (eftsJ?.hits?.hits || []).slice(0, 14).map((h) => {
+        const s = h._source || {};
+        const cik = String((s.ciks && s.ciks[0]) || '').replace(/^0+/, '');
+        const adsh = String(s.adsh || '').replace(/-/g, '');
+        return {
+          id: h._id,
+          company: (s.display_names && s.display_names[0]) || 'SEC Filer',
+          form: s.form || s.root_forms?.[0] || '8-K',
+          fileDate: s.file_date || '',
+          items: Array.isArray(s.items) ? s.items.slice(0, 4) : [],
+          url: cik && adsh ? `https://www.sec.gov/Archives/edgar/data/${cik}/${adsh}/${s.adsh}-index.htm` : 'https://www.sec.gov/edgar/searchedgar/companysearch',
+        };
+      });
+      const latestDebt = debtJ?.data?.[0] || null;
+      return sendJson(res, 200, {
+        source: 'US SEC EDGAR EFTS + Treasury Fiscal Data',
+        query: searchQ,
+        totalHits: eftsJ?.hits?.total?.value ?? hits.length,
+        filings: hits,
+        treasuryDebt: latestDebt
+          ? {
+              recordDate: latestDebt.record_date,
+              totalPublicDebtUsd: Number(latestDebt.tot_pub_debt_out_amt || 0),
+              debtHeldByPublicUsd: Number(latestDebt.debt_held_public_amt || 0),
+            }
+          : null,
+      }, 180);
+    }
+
+    if (type === 'gleif_entity') {
+      const entityQ = String(q.q || 'Lockheed').trim().slice(0, 100);
+      try {
+        const r = await fetch(`https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(entityQ)}&page[size]=8`, {
+          headers: { 'User-Agent': 'LatticeOSINT/2.0' },
+          signal: AbortSignal.timeout(6500),
+        });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, query: entityQ, entities: [] }, 60);
+        const j = await r.json();
+        const entities = (j.data || []).map((row) => {
+          const ent = row.attributes?.entity || {};
+          const reg = row.attributes?.registration || {};
+          const addr = ent.headquartersAddress || ent.legalAddress || {};
+          return {
+            lei: row.id,
+            legalName: ent.legalName?.name || 'Entity',
+            jurisdiction: ent.jurisdiction || addr.country || '—',
+            status: ent.status || reg.status || 'UNKNOWN',
+            category: ent.category || 'GENERAL',
+            city: addr.city || '',
+            country: addr.country || '',
+            bic: Array.isArray(row.attributes?.bic) ? row.attributes.bic : [],
+            parentLink: row.relationships?.['direct-parent']?.links?.related || null,
+            ultimateParentLink: row.relationships?.['ultimate-parent']?.links?.related || null,
+          };
+        });
+        return sendJson(res, 200, { source: 'GLEIF Global LEI Registry', query: entityQ, count: entities.length, entities }, 300);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, query: entityQ, entities: [], reason: err.message }, 60);
+      }
+    }
+
+    if (type === 'usaspending') {
+      const agencyKw = String(q.q || 'defense').trim().slice(0, 80);
+      try {
+        const end = new Date().toISOString().slice(0, 10);
+        const start = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
+        const r = await fetch('https://api.usaspending.gov/api/v2/search/spending_by_award/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'User-Agent': 'LatticeOSINT/2.0' },
+          body: JSON.stringify({
+            fields: ['Award ID', 'Recipient Name', 'Award Amount', 'Awarding Agency', 'Description'],
+            filters: {
+              time_period: [{ start_date: start, end_date: end }],
+              award_type_codes: ['A', 'B', 'C', 'D'],
+              keywords: [agencyKw],
+            },
+            limit: 10,
+            page: 1,
+            sort: 'Award Amount',
+            order: 'desc',
+            subawards: false,
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, query: agencyKw, awards: [] }, 60);
+        const j = await r.json();
+        const awards = (j.results || []).map((a) => ({
+          awardId: a['Award ID'] || a.generated_internal_id || 'Contract',
+          recipient: a['Recipient Name'] || 'Prime Contractor',
+          amountUsd: Number(a['Award Amount'] || 0),
+          agency: a['Awarding Agency'] || 'Federal Agency',
+          description: String(a.Description || '').slice(0, 150),
+        }));
+        return sendJson(res, 200, { source: 'USAspending.gov Prime Contracts (45d)', query: agencyKw, awards }, 300);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, query: agencyKw, awards: [], reason: err.message }, 60);
+      }
+    }
+
+    if (type === 'cyber_fusion') {
+      const cveInp = String(q.cve || '').trim().toUpperCase();
+      const targetIp = String(q.resource || '1.1.1.0/24').trim().slice(0, 64);
+      const [kevR, feodoR, ripeR] = await Promise.all([
+        fetch('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { signal: AbortSignal.timeout(6500) }).catch(() => null),
+        fetch('https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json', { signal: AbortSignal.timeout(5500) }).catch(() => null),
+        fetch(`https://stat.ripe.net/data/routing-status/data.json?resource=${encodeURIComponent(targetIp)}`, { signal: AbortSignal.timeout(5500) }).catch(() => null),
+      ]);
+      const kevJ = kevR?.ok ? await kevR.json().catch(() => null) : null;
+      const feodoJ = feodoR?.ok ? await feodoR.json().catch(() => []) : [];
+      const ripeJ = ripeR?.ok ? await ripeR.json().catch(() => null) : null;
+      const topKevs = (kevJ?.vulnerabilities || []).slice(-6).reverse();
+      const cveList = cveInp ? [cveInp] : topKevs.map((k) => k.cveID).filter(Boolean).slice(0, 6);
+      let epssRows = [];
+      if (cveList.length) {
+        const er = await fetch(`https://api.first.org/data/v1/epss?cve=${encodeURIComponent(cveList.join(','))}`, { signal: AbortSignal.timeout(5500) }).catch(() => null);
+        const ej = er?.ok ? await er.json().catch(() => null) : null;
+        epssRows = Array.isArray(ej?.data) ? ej.data : [];
+      }
+      const epssMap = new Map(epssRows.map((e) => [e.cve, { epss: Number(e.epss || 0), percentile: Number(e.percentile || 0) }]));
+      const enriched = cveList.map((cve) => {
+        const meta = topKevs.find((k) => k.cveID === cve) || {};
+        const ep = epssMap.get(cve);
+        return {
+          cve,
+          vendor: meta.vendorProject || 'Tracked Advisory',
+          product: meta.product || '',
+          ransomware: meta.knownRansomwareCampaignUse || 'Unknown',
+          epssPct: ep ? Number((ep.epss * 100).toFixed(2)) : null,
+          percentilePct: ep ? Number((ep.percentile * 100).toFixed(1)) : null,
+        };
+      });
+      const ripeData = ripeJ?.data || {};
+      return sendJson(res, 200, {
+        source: 'CISA KEV + FIRST EPSS + Abuse.ch Feodo + RIPEstat BGP',
+        enrichedCves: enriched,
+        feodoActiveC2Count: Array.isArray(feodoJ) ? feodoJ.length : 0,
+        feodoSample: Array.isArray(feodoJ) ? feodoJ.slice(0, 6).map((x) => ({ ip: x.ip_address, port: x.port, malware: x.malware, country: x.country })) : [],
+        bgpStatus: {
+          resource: targetIp,
+          origins: (ripeData.origins || []).map((o) => `AS${o.origin}`),
+          v4PeersSeeing: ripeData.visibility?.v4?.ris_peers_seeing ?? null,
+          v4PeersTotal: ripeData.visibility?.v4?.total_ris_peers ?? null,
+          lessSpecifics: (ripeData.less_specifics || []).length,
+        },
+      }, 180);
+    }
+
+    if (type === 'safecast_rad') {
+      const lat = Number(q.lat);
+      const lon = Number(q.lon);
+      const hasCoord = Number.isFinite(lat) && Number.isFinite(lon);
+      const safeUrl = hasCoord
+        ? `https://api.safecast.org/measurements.json?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&distance=250&limit=18`
+        : 'https://api.safecast.org/measurements.json?limit=18';
+      const aqUrl = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${(hasCoord ? lat : 51.5074).toFixed(3)}&longitude=${(hasCoord ? lon : -0.1278).toFixed(3)}&current=pm10,pm2_5,nitrogen_dioxide,sulphur_dioxide,ozone,dust,us_aqi,uv_index`;
+      const [scR, aqR] = await Promise.all([
+        fetch(safeUrl, { signal: AbortSignal.timeout(6500) }).catch(() => null),
+        fetch(aqUrl, { signal: AbortSignal.timeout(5500) }).catch(() => null),
+      ]);
+      const scJ = scR?.ok ? await scR.json().catch(() => []) : [];
+      const aqJ = aqR?.ok ? await aqR.json().catch(() => null) : null;
+      const readings = (Array.isArray(scJ) ? scJ : []).slice(0, 15).map((m) => {
+        const val = Number(m.value || 0);
+        const unit = String(m.unit || 'cpm').toLowerCase();
+        const uSvH = unit === 'usv' ? val : Number((val / 334).toFixed(3));
+        return {
+          id: m.id,
+          lat: Number(m.latitude),
+          lon: Number(m.longitude),
+          rawValue: val,
+          unit: m.unit,
+          uSvPerHr: uSvH,
+          elevated: uSvH > 0.25,
+          capturedAt: m.captured_at || m.created_at,
+        };
+      });
+      const peakUSv = readings.length ? Math.max(...readings.map((r) => r.uSvPerHr)) : null;
+      return sendJson(res, 200, {
+        source: 'Safecast Global Dosimeter Network + Open-Meteo AQ',
+        coords: hasCoord ? { lat, lon } : null,
+        peakUSvPerHr: peakUSv,
+        readingsCount: readings.length,
+        readings,
+        airPlume: aqJ?.current || null,
+      }, 120);
+    }
+
+    if (type === 'goes_xray') {
+      try {
+        const r = await fetch('https://services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json', { signal: AbortSignal.timeout(6500) });
+        if (!r.ok) return sendJson(res, 200, { degraded: true, points: [] }, 60);
+        const raw = await r.json();
+        const longBand = (Array.isArray(raw) ? raw : []).filter((d) => d.energy === '0.1-0.8nm' && typeof d.flux === 'number');
+        const classifyFlux = (f) => {
+          if (f >= 1e-4) return { cls: `X${(f / 1e-4).toFixed(1)}`, scale: 'R3-R5', cutoffMhz: 30 };
+          if (f >= 1e-5) return { cls: `M${(f / 1e-5).toFixed(1)}`, scale: 'R1-R2', cutoffMhz: 20 };
+          if (f >= 1e-6) return { cls: `C${(f / 1e-6).toFixed(1)}`, scale: 'R0 (Minor)', cutoffMhz: 12 };
+          if (f >= 1e-7) return { cls: `B${(f / 1e-7).toFixed(1)}`, scale: 'R0 (Quiet)', cutoffMhz: 5 };
+          return { cls: `A${(f / 1e-8).toFixed(1)}`, scale: 'R0 (Baseline)', cutoffMhz: 0 };
+        };
+        const latest = longBand[longBand.length - 1] || null;
+        let peak = latest;
+        for (const pt of longBand) {
+          if (!peak || pt.flux > peak.flux) peak = pt;
+        }
+        const curMeta = latest ? classifyFlux(latest.flux) : null;
+        const peakMeta = peak ? classifyFlux(peak.flux) : null;
+        return sendJson(res, 200, {
+          source: 'NOAA GOES-18 Primary X-Ray Sensor (0.1-0.8nm)',
+          satellite: latest?.satellite || 18,
+          currentClass: curMeta?.cls || 'N/A',
+          currentFlux: latest?.flux ?? null,
+          peak24hClass: peakMeta?.cls || 'N/A',
+          peak24hTime: peak?.time_tag || null,
+          radioBlackoutScale: peakMeta?.scale || 'R0',
+          hfCutoffMhz: peakMeta?.cutoffMhz ?? 0,
+          sampleCount: longBand.length,
+          recentSeries: longBand.filter((_, idx) => idx % 12 === 0).slice(-24).map((p) => ({ time: p.time_tag, flux: p.flux })),
+        }, 60);
+      } catch (err) {
+        return sendJson(res, 200, { degraded: true, error: err.message }, 60);
+      }
+    }
+
+    if (type === 'chokepoint_physics') {
+      const corridors = {
+        hormuz: { name: 'Strait of Hormuz', lat: 26.56, lon: 56.25 },
+        suez: { name: 'Suez / Red Sea', lat: 29.95, lon: 32.56 },
+        malacca: { name: 'Strait of Malacca', lat: 2.5, lon: 101.2 },
+        panama: { name: 'Panama Canal Approaches', lat: 8.95, lon: -79.55 },
+        bab: { name: 'Bab el-Mandeb', lat: 12.6, lon: 43.3 },
+      };
+      const key = String(q.corridor || 'hormuz').toLowerCase();
+      const target = corridors[key] || corridors.hormuz;
+      const lat = Number.isFinite(Number(q.lat)) ? Number(q.lat) : target.lat;
+      const lon = Number.isFinite(Number(q.lon)) ? Number(q.lon) : target.lon;
+      const [marR, fldR, fdaR] = await Promise.all([
+        fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${lat}&longitude=${lon}&current=wave_height,wave_period,wave_direction,swell_wave_height,swell_wave_period`, { signal: AbortSignal.timeout(5500) }).catch(() => null),
+        fetch(`https://flood-api.open-meteo.com/v1/flood?latitude=${lat}&longitude=${lon}&daily=river_discharge,river_discharge_max,river_discharge_mean&forecast_days=7`, { signal: AbortSignal.timeout(5500) }).catch(() => null),
+        fetch('https://api.fda.gov/drug/enforcement.json?limit=6&sort=report_date:desc', { signal: AbortSignal.timeout(5500) }).catch(() => null),
+      ]);
+      const marJ = marR?.ok ? await marR.json().catch(() => null) : null;
+      const fldJ = fldR?.ok ? await fldR.json().catch(() => null) : null;
+      const fdaJ = fdaR?.ok ? await fdaR.json().catch(() => null) : null;
+      const curM = marJ?.current || {};
+      const hs = Number(curM.wave_height || 0);
+      const tp = Number(curM.wave_period || 0);
+      const wavePowerKwM = Number((0.49 * hs * hs * tp).toFixed(2));
+      const discharges = (fldJ?.daily?.river_discharge || []).filter((x) => typeof x === 'number');
+      const disMean = (fldJ?.daily?.river_discharge_mean || []).filter((x) => typeof x === 'number');
+      const avgDis = disMean.length ? disMean[0] : null;
+      const peakDis = discharges.length ? Math.max(...discharges) : null;
+      return sendJson(res, 200, {
+        source: 'Open-Meteo Marine/Hydrology + openFDA Supply Enforcement',
+        corridorName: corridors[key]?.name || `${lat.toFixed(2)}, ${lon.toFixed(2)}`,
+        marine: {
+          waveHeightM: curM.wave_height ?? null,
+          wavePeriodS: curM.wave_period ?? null,
+          swellHeightM: curM.swell_wave_height ?? null,
+          waveDirDeg: curM.wave_direction ?? null,
+          wavePowerKwPerMeter: wavePowerKwM,
+          seaStateAlert: wavePowerKwM > 25 || hs > 2.8,
+        },
+        hydrology: {
+          peakDischargeM3s: peakDis,
+          baselineMeanM3s: avgDis,
+          surgeRatio: peakDis && avgDis > 0 ? Number((peakDis / avgDis).toFixed(2)) : null,
+        },
+        pharmaRecalls: (fdaJ?.results || []).slice(0, 6).map((f) => ({
+          recallNumber: f.recall_number || '',
+          classification: f.classification || 'Class II',
+          firm: f.recalling_firm || '',
+          product: String(f.product_description || '').slice(0, 110),
+          reason: String(f.reason_for_recall || '').slice(0, 120),
+          reportDate: f.report_date || '',
+        })),
+      }, 180);
+    }
+
     return sendJson(res, 400, { error: `Unknown intel type: ${type}` }, 0);
   } catch (err) {
     return sendJson(res, 502, { error: err.message, type }, 0);
@@ -2029,6 +2378,14 @@ export async function handleV1Api(req, res) {
     overpass: 'overpass',
     elev: 'elev',
     sgcams: 'sgcams',
+    mil_adsb: 'mil_adsb',
+    sec_filings: 'sec_filings',
+    gleif_entity: 'gleif_entity',
+    usaspending: 'usaspending',
+    cyber_fusion: 'cyber_fusion',
+    safecast_rad: 'safecast_rad',
+    goes_xray: 'goes_xray',
+    chokepoint_physics: 'chokepoint_physics',
   }[route];
 
   if (mappedType) {

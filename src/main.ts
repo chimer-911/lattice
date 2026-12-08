@@ -3,7 +3,7 @@ import { decodeWorldTopology, haversineKm, type DecodedCountry } from './core/ge
 import { computeSolarTerminatorPolygon } from './core/solar';
 import { escapeHtml, formatTabularNum } from './core/format';
 import { normalizeGlobalEvents, type RawQuakeItem } from './core/events';
-import { detectGnssIntegrityZones } from './core/mobility';
+import { detectGnssIntegrityZones, normalizeAircraftTrack } from './core/mobility';
 import { findOverpasses } from './core/orbital';
 import type { RankedSearchHit } from './core/search';
 import {
@@ -139,6 +139,25 @@ export async function bootLattice(): Promise<void> {
   const monitorWs = new MonitorWorkspace();
   const savedWs = new SavedWorkWorkspace();
 
+  const VIBGYOR_PALETTE = ['#ff4fa3', '#22e58b', '#facc15', '#a855f7', '#fb923c'];
+  let rippleIdx = 0;
+  if (typeof window !== 'undefined' && !(window as unknown as { __latticeRippleBound?: boolean }).__latticeRippleBound) {
+    (window as unknown as { __latticeRippleBound?: boolean }).__latticeRippleBound = true;
+    document.addEventListener('pointerdown', (ev) => {
+      const target = (ev.target as HTMLElement | null)?.closest(
+        'button, .util-btn, .env-tab, .persp-item, .mob-pane-btn, .hero-primary-btn, .op-trigger-btn, .cmd-item, .seg-btn',
+      );
+      if (!target || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+      const dot = document.createElement('span');
+      dot.className = 'lattice-click-ripple';
+      dot.style.left = `${ev.clientX}px`;
+      dot.style.top = `${ev.clientY}px`;
+      dot.style.setProperty('--ripple-color', VIBGYOR_PALETTE[rippleIdx++ % VIBGYOR_PALETTE.length]);
+      document.body.appendChild(dot);
+      window.setTimeout(() => dot.remove(), 480);
+    });
+  }
+
   const updateHudAndBadges = () => {
     const persp = shell.getState().perspective;
     const note = formatLiveHudNote(persp, feedCache);
@@ -167,6 +186,34 @@ export async function bootLattice(): Promise<void> {
           await refreshAirspaceAt(lat, lon, 160, feedCache, globe);
           globe?.updateState({ layers: { flights: true } });
           selectEntity({ kind: 'coord', label, lat, lon });
+        },
+        onPlotMilSorties: (sorties: Array<{ hex: string; flight: string; lat: number; lon: number; altFt: number | null; gsKt: number | null; track: number | null; squawk: string; nic: number | null; nacp: number | null }>) => {
+          feedCache.flights = sorties.map((s) =>
+            normalizeAircraftTrack({
+              hex: s.hex,
+              flight: s.flight,
+              lat: s.lat,
+              lon: s.lon,
+              alt_baro: s.altFt ?? 0,
+              gs: s.gsKt ?? 0,
+              track: s.track ?? 0,
+              squawk: s.squawk || '',
+              nic: s.nic ?? 8,
+              nac_p: s.nacp ?? 11,
+            }),
+          );
+          feedCache.loadedFlights = true;
+          shell.setState({ environment: 'explore', perspective: 'aviation', mobilePane: 'map' });
+          globe?.updateState({ layers: { flights: true }, data: { flights: feedCache.flights } });
+          if (sorties[0]) globe?.flyTo(sorties[0].lat, sorties[0].lon, 3.2, 18);
+          window.setTimeout(() => globe?.resize(), 40);
+          updateHudAndBadges();
+        },
+        onFlyTo: (lat: number, lon: number, label: string) => {
+          shell.setState({ environment: 'explore', mobilePane: 'map' });
+          globe?.flyTo(lat, lon, 5.2, 22);
+          selectEntity({ kind: 'coord', label, lat, lon });
+          window.setTimeout(() => globe?.resize(), 40);
         },
       };
       investigateWs.renderInto(overlay, invOpts);

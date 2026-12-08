@@ -309,6 +309,7 @@ export class LatticeShell {
             </button>
             <button type="button" class="util-btn desktop-only" id="btnTopVideoExplorer" title="Open International Live Video Explorer">Video</button>
             <button type="button" class="util-btn desktop-only" id="btnLatticeSources">Sources</button>
+            <button type="button" class="util-btn mobile-only" id="btnMobSources" style="padding:0 7px;font-size:11px;border-color:var(--neon-yellow);color:var(--neon-yellow);">Data</button>
             <button type="button" class="util-btn" id="btnLatticeTheme" aria-label="Switch color theme">
               ${this.state.theme === 'dark' ? 'Light' : 'Dark'}
             </button>
@@ -554,9 +555,10 @@ export class LatticeShell {
         </footer>
 
         <nav class="mobile-view-bar mobile-only" aria-label="Mobile Panel Switcher">
-          <button type="button" class="mob-pane-btn ${this.state.mobilePane === 'map' ? 'active' : ''}" data-mob-pane="map">Map</button>
-          <button type="button" class="mob-pane-btn ${this.state.mobilePane === 'perspectives' ? 'active' : ''}" data-mob-pane="perspectives">Layers</button>
-          <button type="button" class="mob-pane-btn ${this.state.mobilePane === 'inspector' ? 'active' : ''}" data-mob-pane="inspector">Inspector</button>
+          <button type="button" class="mob-pane-btn ${this.state.environment === 'explore' && this.state.mobilePane === 'map' ? 'active' : ''}" data-mob-pane="map">Map</button>
+          <button type="button" class="mob-pane-btn ${this.state.environment === 'explore' && this.state.mobilePane === 'perspectives' ? 'active' : ''}" data-mob-pane="perspectives">Layers</button>
+          <button type="button" class="mob-pane-btn ${this.state.environment === 'explore' && this.state.mobilePane === 'inspector' ? 'active' : ''}" data-mob-pane="inspector">Inspector</button>
+          <button type="button" class="mob-pane-btn" id="btnMobVideoExplorer" data-mob-action="video">Live Video</button>
         </nav>
       </div>
     `;
@@ -691,8 +693,22 @@ export class LatticeShell {
     this.root.querySelectorAll<HTMLElement>('[data-mob-pane]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const mobilePane = btn.getAttribute('data-mob-pane') as MobilePaneId;
-        this.setState({ mobilePane });
+        const wasNonExplore = this.state.environment !== 'explore';
+        this.setState({
+          environment: 'explore',
+          mobilePane,
+          inspectorCollapsed: mobilePane === 'inspector' ? false : this.state.inspectorCollapsed,
+        });
+        if (wasNonExplore) this.callbacks.onEnvironmentChange?.('explore');
       });
+    });
+
+    this.root.querySelector('#btnMobVideoExplorer')?.addEventListener('click', () => {
+      this.callbacks.onOpenVideoExplorer?.();
+    });
+
+    this.root.querySelector('#btnMobSources')?.addEventListener('click', () => {
+      this.callbacks.onOpenSources?.();
     });
 
     this.root.querySelectorAll<HTMLElement>('[data-window]').forEach((btn) => {
