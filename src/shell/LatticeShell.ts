@@ -18,8 +18,9 @@ export const LATTICE_ENVIRONMENTS: EnvironmentTabDef[] = [
   { id: 'explore', label: 'Explore', shortcut: '1' },
   { id: 'investigate', label: 'Investigate', shortcut: '2' },
   { id: 'compare', label: 'Compare', shortcut: '3' },
-  { id: 'monitor', label: 'Monitor', shortcut: '4' },
-  { id: 'saved', label: 'Saved Work', shortcut: '5' },
+  { id: 'markets', label: 'Alpha Markets', shortcut: '4' },
+  { id: 'monitor', label: 'Monitor', shortcut: '5' },
+  { id: 'saved', label: 'Saved Work', shortcut: '6' },
 ];
 
 export interface LayerToggleItem {
@@ -471,6 +472,7 @@ export class LatticeShell {
             ${
               this.state.environment === 'investigate' ||
               this.state.environment === 'compare' ||
+              this.state.environment === 'markets' ||
               this.state.environment === 'monitor' ||
               this.state.environment === 'saved'
                 ? `<section class="env-surface-overlay" id="latticeEnvOverlay" aria-label="${escapeHtml(this.state.environment)} workspace">
@@ -628,6 +630,9 @@ export class LatticeShell {
     }
     if (this.state.environment === 'compare') {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Compare Places &amp; Indicators</h2><p style="margin:0;color:var(--text-muted);">Active context: ${escapeHtml(context)} &middot; Window: ${this.state.timeWindowHours}h.</p>`;
+    }
+    if (this.state.environment === 'markets') {
+      return `<h2 style="margin:0 0 6px;font-size:16px;">Geo-Quant Alpha Desk</h2><p style="margin:0;color:var(--text-muted);">Ingesting live Yahoo 3M OHLCV, Kraken L2 Orderbook &amp; FRED Yield Curve...</p>`;
     }
     if (this.state.environment === 'monitor') {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Geographic Monitoring &amp; Alerts</h2><p style="margin:0;color:var(--text-muted);">Watching perspective: ${escapeHtml(perspLabel)} (${this.state.timeWindowHours}h window).</p>`;

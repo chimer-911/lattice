@@ -810,3 +810,35 @@ export async function fetchChokepointPhysicsIntel(corridor = 'hormuz', signal?: 
     pharmaRecalls: Array<{ recallNumber: string; classification: string; firm: string; product: string; reason: string; reportDate: string }>;
   };
 }
+
+export interface QuantAssetSeries {
+  sym: string;
+  name: string;
+  sector: string;
+  provider: string;
+  dates: string[];
+  closes: number[];
+  volumes: number[];
+}
+
+export interface QuantTerminalPayload {
+  source: string;
+  assets: QuantAssetSeries[];
+  orderbookBtc: {
+    pair: string;
+    bids: Array<{ price: number; vol: number }>;
+    asks: Array<{ price: number; vol: number }>;
+    bidNotionalUsd: number;
+    askNotionalUsd: number;
+    imbalance: number;
+  };
+  sentiment: { value: number; label: string; history: number[] } | null;
+  yieldCurve: { dgs10: { date: string; value: number } | null; t10y2y: { date: string; value: number } | null };
+  fxRates: Record<string, number>;
+}
+
+export async function fetchQuantTerminalData(symbol = '', signal?: AbortSignal): Promise<QuantTerminalPayload> {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  const res = await jsonGet<{ data?: QuantTerminalPayload } & QuantTerminalPayload>(`/api/v1/quant_terminal${qs}`, 12000, signal);
+  return res?.data || res;
+}

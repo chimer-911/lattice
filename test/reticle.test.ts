@@ -1351,6 +1351,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
       'explore',
       'investigate',
       'compare',
+      'markets',
       'monitor',
       'saved',
     ]);
@@ -1824,6 +1825,46 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(mainTs).toContain('lattice-click-ripple');
     expect(shellTs).toContain('btnMobVideoExplorer');
     expect(shellTs).toContain('btnMobSources');
+  });
+
+  it('Geo-Quant Alpha Desk: Kalman Filter, Ridge L2 ML Regression, EWMA/VaR/CVaR, 400-Path GBM Monte Carlo & Pearson Matrix', async () => {
+    const q = await import('../src/core/quantEngine');
+    // Synthetic trending + oscillating 60-day closes
+    const closes = Array.from({ length: 60 }, (_, i) => Number((100 * Math.exp(i * 0.004) + Math.sin(i * 0.45) * 2.1).toFixed(4)));
+    const risk = q.computeQuantRiskMetrics(closes);
+    expect(risk.latestPrice).toBeGreaterThan(110);
+    expect(risk.annualizedVolPct).toBeGreaterThan(0);
+    expect(risk.ewmaVolPct).toBeGreaterThan(0);
+    expect(risk.var95Pct).toBeGreaterThan(0);
+    expect(risk.cvar95Pct).toBeGreaterThanOrEqual(risk.var95Pct);
+    expect(risk.rsi14).toBeGreaterThan(0);
+    expect(risk.rsi14).toBeLessThanOrEqual(100);
+
+    const kalman = q.runKalmanFilter(closes);
+    expect(kalman.length).toBe(closes.length);
+
+    const ridge = q.fitRidgeMlForecaster(closes);
+    expect(['ACCUMULATE', 'NEUTRAL', 'HEDGE']).toContain(ridge.signal);
+    expect(ridge.walkForwardHitRatePct).toBeGreaterThanOrEqual(0);
+    expect(ridge.walkForwardHitRatePct).toBeLessThanOrEqual(100);
+    expect(ridge.projectedPrice5d).toBeGreaterThan(50);
+
+    const gbm = q.runGbmMonteCarlo(closes, 21, 300);
+    expect(gbm.p10.length).toBe(22);
+    expect(gbm.p50.length).toBe(22);
+    expect(gbm.p90.length).toBe(22);
+    expect(gbm.p90[21]).toBeGreaterThanOrEqual(gbm.p50[21]);
+    expect(gbm.p50[21]).toBeGreaterThanOrEqual(gbm.p10[21]);
+
+    const rhoSelf = q.computePearsonCorrelation(closes, closes);
+    expect(rhoSelf).toBeCloseTo(1, 2);
+
+    const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    const qView = fs.readFileSync(path.join(ROOT, 'src/components/QuantMarketsView.ts'), 'utf8');
+    expect(handlers).toContain("type === 'quant_terminal'");
+    expect(qView).toContain('renderPriceKalmanMonteCarloSvg');
+    expect(qView).toContain('renderEfficiencyFrontierSvg');
+    expect(qView).toContain('renderCorrelationHeatmap');
   });
 });
 

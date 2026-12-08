@@ -1755,6 +1755,142 @@ export async function handleIntelProxy(req, res) {
       }, 180);
     }
 
+    if (type === 'quant_terminal') {
+      const customSym = String(q.symbol || '').trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 16);
+      const baseCatalog = [
+        { sym: 'SPY', name: 'S&P 500 ETF', sector: 'Equity Index' },
+        { sym: 'QQQ', name: 'Nasdaq 100 Tech', sector: 'Big Tech' },
+        { sym: 'NVDA', name: 'NVIDIA Corp.', sector: 'AI / Semis' },
+        { sym: 'LMT', name: 'Lockheed Martin', sector: 'Defense Prime' },
+        { sym: 'RTX', name: 'RTX Defense', sector: 'Defense Prime' },
+        { sym: 'PLTR', name: 'Palantir Tech', sector: 'Defense AI' },
+        { sym: 'BZ=F', name: 'Brent Crude', sector: 'Energy' },
+        { sym: 'GC=F', name: 'Gold Futures', sector: 'Safe Haven' },
+        { sym: 'BTC-USD', name: 'Bitcoin Spot', sector: 'Crypto L1' },
+        { sym: 'ETH-USD', name: 'Ethereum Spot', sector: 'Crypto L1' },
+        { sym: 'SOL-USD', name: 'Solana Spot', sector: 'Crypto High-Beta' },
+        { sym: '^VIX', name: 'CBOE VIX Index', sector: 'Volatility' },
+      ];
+      if (customSym && !baseCatalog.some((x) => x.sym === customSym)) {
+        baseCatalog.unshift({ sym: customSym, name: `${customSym} Custom`, sector: 'Custom Lookup' });
+      }
+
+      const fetchYahooSeries = async (item) => {
+        try {
+          const r = await fetch(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.sym)}?range=3mo&interval=1d`,
+            { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(5500) },
+          );
+          if (!r.ok) return null;
+          const j = await r.json();
+          const res0 = j?.chart?.result?.[0];
+          const timestamps = res0?.timestamp || [];
+          const closesRaw = res0?.indicators?.quote?.[0]?.close || [];
+          const volumesRaw = res0?.indicators?.quote?.[0]?.volume || [];
+          const dates = [];
+          const closes = [];
+          const volumes = [];
+          for (let i = 0; i < closesRaw.length; i++) {
+            const c = closesRaw[i];
+            if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+              closes.push(Number(c.toFixed(4)));
+              volumes.push(Number(volumesRaw[i] || 0));
+              const ts = timestamps[i];
+              dates.push(ts ? new Date(ts * 1000).toISOString().slice(0, 10) : '');
+            }
+          }
+          if (closes.length < 10) return null;
+          return { ...item, provider: 'Yahoo Finance 3M Daily', dates, closes, volumes };
+        } catch {
+          return null;
+        }
+      };
+
+      const fetchKrakenFallback = async (pair, sym, name, sector) => {
+        try {
+          const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=1440`, { signal: AbortSignal.timeout(5500) });
+          if (!r.ok) return null;
+          const j = await r.json();
+          const key = Object.keys(j?.result || {}).find((k) => k !== 'last');
+          const rows = key ? j.result[key] : [];
+          if (!Array.isArray(rows) || rows.length < 15) return null;
+          const slice = rows.slice(-65);
+          return {
+            sym,
+            name,
+            sector,
+            provider: 'Kraken Public OHLC',
+            dates: slice.map((c) => new Date(Number(c[0]) * 1000).toISOString().slice(0, 10)),
+            closes: slice.map((c) => Number(Number(c[4]).toFixed(4))),
+            volumes: slice.map((c) => Number(c[6] || 0)),
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const parseFredLast = async (seriesId) => {
+        try {
+          const r = await fetch(`https://fred.stlouisfed.org/graph/fredgraph.csv?id=${seriesId}`, { signal: AbortSignal.timeout(5000) });
+          if (!r.ok) return null;
+          const lines = (await r.text()).trim().split(/\r?\n/).slice(-10);
+          for (let i = lines.length - 1; i >= 0; i--) {
+            const [d, v] = lines[i].split(',');
+            const val = Number(v);
+            if (Number.isFinite(val)) return { date: d, value: val };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      };
+
+      const [assetsRaw, depthR, fngR, fxR, dgs10, t10y2y, btcKrak] = await Promise.all([
+        Promise.all(baseCatalog.map(fetchYahooSeries)),
+        fetch('https://api.kraken.com/0/public/Depth?pair=XBTUSD&count=10', { signal: AbortSignal.timeout(5000) }).catch(() => null),
+        fetch('https://api.alternative.me/fng/?limit=7', { signal: AbortSignal.timeout(5000) }).catch(() => null),
+        fetch('https://api.frankfurter.app/latest?from=USD', { signal: AbortSignal.timeout(5000) }).catch(() => null),
+        parseFredLast('DGS10'),
+        parseFredLast('T10Y2Y'),
+        fetchKrakenFallback('XBTUSD', 'BTC-USD', 'Bitcoin Spot', 'Crypto L1'),
+      ]);
+
+      const assets = assetsRaw.filter(Boolean);
+      if (!assets.some((a) => a.sym === 'BTC-USD') && btcKrak) {
+        assets.push(btcKrak);
+      }
+
+      const depthJ = depthR?.ok ? await depthR.json().catch(() => null) : null;
+      const depthPair = depthJ?.result ? Object.values(depthJ.result)[0] : null;
+      const bids = (depthPair?.bids || []).slice(0, 8).map(([p, v]) => ({ price: Number(p), vol: Number(v) }));
+      const asks = (depthPair?.asks || []).slice(0, 8).map(([p, v]) => ({ price: Number(p), vol: Number(v) }));
+      const bidNotional = bids.reduce((s, b) => s + b.price * b.vol, 0);
+      const askNotional = asks.reduce((s, a) => s + a.price * a.vol, 0);
+      const imbalance = bidNotional + askNotional > 0 ? Number(((bidNotional - askNotional) / (bidNotional + askNotional)).toFixed(3)) : 0;
+
+      const fngJ = fngR?.ok ? await fngR.json().catch(() => null) : null;
+      const fngLatest = fngJ?.data?.[0] || null;
+      const fxJ = fxR?.ok ? await fxR.json().catch(() => null) : null;
+
+      return sendJson(res, 200, {
+        source: 'Yahoo Finance 3M + Kraken L2 + FRED Yield Curve + ECB FX + Alternative.me',
+        assets,
+        orderbookBtc: {
+          pair: 'XBT/USD',
+          bids,
+          asks,
+          bidNotionalUsd: Math.round(bidNotional),
+          askNotionalUsd: Math.round(askNotional),
+          imbalance,
+        },
+        sentiment: fngLatest
+          ? { value: Number(fngLatest.value), label: fngLatest.value_classification, history: (fngJ?.data || []).slice(0, 7).map((x) => Number(x.value)) }
+          : null,
+        yieldCurve: { dgs10, t10y2y },
+        fxRates: fxJ?.rates || {},
+      }, 90);
+    }
+
     return sendJson(res, 400, { error: `Unknown intel type: ${type}` }, 0);
   } catch (err) {
     return sendJson(res, 502, { error: err.message, type }, 0);
@@ -2386,6 +2522,7 @@ export async function handleV1Api(req, res) {
     safecast_rad: 'safecast_rad',
     goes_xray: 'goes_xray',
     chokepoint_physics: 'chokepoint_physics',
+    quant_terminal: 'quant_terminal',
   }[route];
 
   if (mappedType) {

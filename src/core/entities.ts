@@ -20,6 +20,7 @@ export type LatticeEnvironmentId =
   | 'explore'
   | 'investigate'
   | 'compare'
+  | 'markets'
   | 'monitor'
   | 'saved';
 

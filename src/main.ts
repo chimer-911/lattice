@@ -33,6 +33,7 @@ import { NewsDropFeed } from './components/NewsDropFeed';
 import { InvestigateWorkspace } from './components/InvestigateView';
 import { CompareWorkspace } from './components/CompareView';
 import { MonitorWorkspace } from './components/MonitorView';
+import { QuantMarketsWorkspace } from './components/QuantMarketsView';
 import { SavedWorkWorkspace, saveInvestigationEntry } from './components/SavedWorkView';
 import { liveSourceToCameraRecord } from './core/liveVideo';
 import { filterVerifiedCameras, formatCameraMediaSrc } from './services/camerasService';
@@ -136,6 +137,7 @@ export async function bootLattice(): Promise<void> {
   const newsWire = new NewsDropFeed();
   const investigateWs = new InvestigateWorkspace();
   const compareWs = new CompareWorkspace();
+  const quantMarketsWs = new QuantMarketsWorkspace();
   const monitorWs = new MonitorWorkspace();
   const savedWs = new SavedWorkWorkspace();
 
@@ -248,6 +250,23 @@ export async function bootLattice(): Promise<void> {
         const freshOverlay = shell.getEnvironmentOverlay();
         if (freshOverlay) compareWs.renderInto(freshOverlay, metaRecord, citiesList, powerData?.byCountryFuel, cmpOpts);
       }
+    } else if (env === 'markets') {
+      const geoCtx = {
+        eventsCount: feedCache.allEvents.length,
+        highSeverityCount: feedCache.allEvents.filter((ev) => ev.severity >= 60).length,
+      };
+      quantMarketsWs.renderInto(overlay, geoCtx);
+      await quantMarketsWs.loadData(false, () => {
+        if (shell.getState().environment === 'markets') {
+          const freshOverlay = shell.getEnvironmentOverlay();
+          if (freshOverlay) {
+            quantMarketsWs.renderInto(freshOverlay, {
+              eventsCount: feedCache.allEvents.length,
+              highSeverityCount: feedCache.allEvents.filter((ev) => ev.severity >= 60).length,
+            });
+          }
+        }
+      });
     } else if (env === 'monitor') {
       monitorWs.renderInto(
         overlay,

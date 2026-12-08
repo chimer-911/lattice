@@ -76,6 +76,7 @@
 .env-tab[data-env="explore"].active { border-bottom-color: var(--neon-green); color: var(--neon-green); }
 .env-tab[data-env="investigate"].active { border-bottom-color: var(--neon-pink); color: var(--neon-pink); }
 .env-tab[data-env="compare"].active { border-bottom-color: var(--neon-yellow); color: var(--neon-yellow); }
+.env-tab[data-env="markets"].active { border-bottom-color: var(--neon-red); color: var(--neon-red); }
 .env-tab[data-env="monitor"].active { border-bottom-color: var(--neon-orange); color: var(--neon-orange); }
 .env-tab[data-env="saved"].active { border-bottom-color: var(--neon-violet); color: var(--neon-violet); }
 
