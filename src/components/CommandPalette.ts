@@ -1,6 +1,7 @@
+import { renderLatticeAiRichHtml } from '../core/aiFormatter';
 import { escapeHtml } from '../core/format';
+import type { LiveVideoSource } from '../core/liveVideo';
 import { parseCoordinatePair } from '../core/locations';
-import { queryLatticeAiBrief } from '../services/aiClientService';
 import {
   buildRankedSearchResults,
   clusterPlaceCandidates,
@@ -8,18 +9,23 @@ import {
   type RankedSearchHit,
   type SearchIndexInput,
 } from '../core/search';
+import {
+  runSpatialCommandOrchestration,
+  type SpatialCommandDossier,
+} from '../services/spatialOrchestratorService';
 
 export interface CommandPaletteCallbacks {
   onSelectHit: (hit: RankedSearchHit) => void;
+  onExecuteSpatialCommand?: (dossier: SpatialCommandDossier) => void;
+  onInspectLiveVideo?: (source: LiveVideoSource) => void;
   onClose?: () => void;
 }
 
 interface AiQueryResultState {
   loading: boolean;
   query: string;
-  providerUsed?: string;
-  text?: string;
-  topPlace?: { label: string; lat: number; lon: number } | null;
+  dossier?: SpatialCommandDossier;
+  errorText?: string;
 }
 
 export class CommandPalette {
@@ -36,11 +42,16 @@ export class CommandPalette {
   private aiState: AiQueryResultState | null = null;
   private activeIdx = 0;
   private indexInput: SearchIndexInput;
+  private liveVideoSources: LiveVideoSource[] = [];
   private callbacks: CommandPaletteCallbacks;
 
   constructor(indexInput: SearchIndexInput, callbacks: CommandPaletteCallbacks) {
     this.indexInput = indexInput;
     this.callbacks = callbacks;
+  }
+
+  updateVideoSources(sources: LiveVideoSource[]): void {
+    this.liveVideoSources = sources;
   }
 
   updateIndex(patch: Partial<SearchIndexInput>): void {
@@ -289,50 +300,22 @@ export class CommandPalette {
       topPlace = { label: firstPlaceHit.action.country.name, lat: firstPlaceHit.action.country.lat, lon: firstPlaceHit.action.country.lon };
     }
 
-    this.aiState = { loading: true, query, topPlace };
+    this.aiState = { loading: true, query };
     this.renderList();
 
-    const tokens = query.toLowerCase().split(/\s+/).filter((t) => t.length >= 3);
-    const matchingEvents = this.indexInput.events
-      .filter((ev) => tokens.some((t) => ev.title.toLowerCase().includes(t) || ev.regionLabel.toLowerCase().includes(t)))
-      .slice(0, 4);
-    const evList = matchingEvents.length ? matchingEvents : this.indexInput.events.slice(0, 3);
-
-    const evidence = [
-      {
-        id: 'E-1',
-        query,
-        catalogCounts: {
-          countries: Object.keys(this.indexInput.countriesMeta).length,
-          cities: this.indexInput.cities.length,
-          chokepoints: this.indexInput.chokepoints.length,
-          activeEvents: this.indexInput.events.length,
-        },
-      },
-      {
-        id: 'E-2',
-        matchedLocations: combined.slice(0, 4).map((h) => h.title),
-      },
-      {
-        id: 'E-3',
-        recentGlobalEvents: evList.map((e) => `${e.category}: ${e.title} (${e.regionLabel})`),
-      },
-    ];
-
     try {
-      const res = await queryLatticeAiBrief({
-        mode: 'qa',
-        prompt: query,
-        evidence,
+      const dossier = await runSpatialCommandOrchestration({
+        query,
+        indexInput: this.indexInput,
+        liveVideoSources: this.liveVideoSources,
+        preMatchedPlace: topPlace,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       this.aiState = {
         loading: false,
         query,
-        providerUsed: res.providerUsed,
-        text: res.text,
-        topPlace,
+        dossier,
       };
       this.renderList();
     } catch {
@@ -340,9 +323,7 @@ export class CommandPalette {
         this.aiState = {
           loading: false,
           query,
-          providerUsed: 'offline',
-          text: 'Could not reach external keyless AI endpoints right now.',
-          topPlace,
+          errorText: 'Spatial orchestration sweep interrupted before completion.',
         };
         this.renderList();
       }
@@ -404,22 +385,78 @@ export class CommandPalette {
     const htmlParts: string[] = [];
 
     if (this.aiState) {
-      const cleanBody = this.aiState.text
-        ? escapeHtml(this.aiState.text).replace(/\n+/g, '<br/>')
-        : 'Synthesizing answer across keyless external AI models...';
-      htmlParts.push(`
-        <div class="cmd-ai-card" id="latticeCmdAiCard">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-            <span class="epistemic-pill" style="color:var(--neon-cyan);border-color:var(--neon-cyan);">EXTERNAL AI ENGINE</span>
-            <span class="mono-meta" style="font-size:10.5px;color:var(--text-muted);">${escapeHtml(this.aiState.providerUsed || (this.aiState.loading ? 'routing...' : 'done'))}</span>
+      const d = this.aiState.dossier;
+      if (this.aiState.loading) {
+        htmlParts.push(`
+          <div class="cmd-ai-card" id="latticeCmdAiCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <span class="epistemic-pill" style="color:var(--neon-cyan);border-color:var(--neon-cyan);">SPATIAL COMMAND ORCHESTRATOR</span>
+              <span class="mono-meta" style="font-size:10.5px;color:var(--text-muted);">executing multi-sensor sweep...</span>
+            </div>
+            <div style="font-size:12px;color:var(--neon-cyan);">Resolving coordinates, live weather, seismic radius, power grid MW, airspace tracks &amp; HLS feeds...</div>
           </div>
-          <div style="font-size:12px;line-height:1.5;color:var(--text-primary);">${cleanBody}</div>
-          <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
-            ${this.aiState.topPlace ? `<button type="button" class="util-btn active" id="btnCmdAiJump" style="height:24px;font-size:11px;">Fly to ${escapeHtml(this.aiState.topPlace.label)}</button>` : ''}
-            <button type="button" class="util-btn" id="btnCmdAiDismiss" style="height:24px;font-size:11px;">Dismiss</button>
+        `);
+      } else if (d) {
+        const riskColor =
+          d.riskLevel === 'HIGH'
+            ? '#f87171'
+            : d.riskLevel === 'ELEVATED'
+              ? '#fbbf24'
+              : d.riskLevel === 'MODERATE'
+                ? '#38bdf8'
+                : '#34d399';
+        const m = d.metrics;
+        htmlParts.push(`
+          <div class="cmd-ai-card" id="latticeCmdAiCard">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="epistemic-pill" style="color:var(--neon-cyan);border-color:var(--neon-cyan);">SPATIAL COMMAND DOSSIER</span>
+                <span class="epistemic-pill tabular" style="color:${riskColor};border-color:${riskColor};">RISK: ${escapeHtml(d.riskLevel)} (${d.riskScore}/100)</span>
+              </div>
+              <span class="mono-meta" style="font-size:10px;color:var(--text-muted);">${escapeHtml(d.providerUsed)}</span>
+            </div>
+            <div class="cmd-sensor-grid tabular">
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Surface Weather</div>
+                <div class="cmd-sensor-val" title="${escapeHtml(m.weatherText)}">${escapeHtml(m.weatherText)}</div>
+              </div>
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Hazards &le;400km</div>
+                <div class="cmd-sensor-val">${m.nearbyEventsCount} active${m.peakEvent ? ` (Sev ${m.peakEvent.severity})` : ''}</div>
+              </div>
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Grid &le;250km</div>
+                <div class="cmd-sensor-val">${m.nearbyPlantsCount} plants · ${m.nearbyMw.toLocaleString()} MW</div>
+              </div>
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Airspace &le;120nm</div>
+                <div class="cmd-sensor-val">${m.nearbyFlightsCount !== null ? `${m.nearbyFlightsCount} aircraft` : 'Unscanned'}</div>
+              </div>
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Chokepoint</div>
+                <div class="cmd-sensor-val">${m.nearestChokepoint ? `${escapeHtml(m.nearestChokepoint.name)} (${m.nearestChokepoint.distKm}km)` : 'None nearby'}</div>
+              </div>
+              <div class="cmd-sensor-cell">
+                <div class="cmd-sensor-lbl">Live HLS Video</div>
+                <div class="cmd-sensor-val" style="color:${m.nearestHlsSource ? '#34d399' : 'var(--text-muted)'};">${m.nearestHlsSource ? `${escapeHtml(m.nearestHlsSource.locationName)} (${m.nearestHlsSource.distKm}km)` : 'No stream &le;350km'}</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:7px;margin:8px 0 6px;flex-wrap:wrap;">
+              ${d.targetPlace ? `<button type="button" class="util-btn active" id="btnCmdAiExecute" style="height:25px;font-size:11px;">Deploy Layers &amp; Fly to ${escapeHtml(d.targetPlace.label.split(',')[0])}</button>` : ''}
+              ${m.nearestHlsSource ? `<button type="button" class="util-btn" id="btnCmdAiLiveCam" style="height:25px;font-size:11px;border-color:#34d399;color:#34d399;">Play Live HLS Feed</button>` : ''}
+              <button type="button" class="util-btn" id="btnCmdAiDismiss" style="height:25px;font-size:11px;">Dismiss</button>
+            </div>
+            ${renderLatticeAiRichHtml(d.briefText)}
           </div>
-        </div>
-      `);
+        `);
+      } else {
+        htmlParts.push(`
+          <div class="cmd-ai-card" id="latticeCmdAiCard">
+            <div style="font-size:12px;color:var(--tone-alert);">${escapeHtml(this.aiState.errorText || 'Spatial sweep unavailable.')}</div>
+            <button type="button" class="util-btn" id="btnCmdAiDismiss" style="height:24px;font-size:11px;margin-top:6px;">Dismiss</button>
+          </div>
+        `);
+      }
     }
 
     if (this.remoteLoading) {
@@ -460,7 +497,7 @@ export class CommandPalette {
 
     if (showAiRow) {
       const aiIdx = combinedHits.length;
-      htmlParts.push(`<div class="cmd-group-label">External AI Engine</div>`);
+      htmlParts.push(`<div class="cmd-group-label">Autonomous Spatial Command</div>`);
       htmlParts.push(`
         <button
           type="button"
@@ -470,10 +507,10 @@ export class CommandPalette {
           data-cmd-ai="1"
         >
           <div class="cmd-item-main">
-            <div class="cmd-item-title">Ask LATTICE AI Engine: "${escapeHtml(query)}"</div>
-            <div class="cmd-item-sub">Dec 2026 keyless external synthesis · grounded on places &amp; active observations</div>
+            <div class="cmd-item-title">Execute LATTICE Spatial Command: "${escapeHtml(query)}"</div>
+            <div class="cmd-item-sub">Multi-sensor sweep: weather, hazards, power MW, airspace, live HLS &amp; AI risk dossier</div>
           </div>
-          <span class="cmd-badge tone-violet">AI ASK</span>
+          <span class="cmd-badge tone-violet">SPATIAL CMD</span>
         </button>
       `);
     }
@@ -488,19 +525,17 @@ export class CommandPalette {
     this.listEl.querySelector('[data-cmd-ai]')?.addEventListener('click', () => {
       void this.triggerAiQuery(query);
     });
-    this.listEl.querySelector('#btnCmdAiJump')?.addEventListener('click', () => {
-      const tp = this.aiState?.topPlace;
-      if (!tp) return;
-      this.selectHit({
-        id: 'ai-jump-coord',
-        category: 'Places',
-        title: tp.label,
-        matchReason: 'Location from AI search',
-        badgeLabel: 'Coordinate',
-        badgeTone: 'accent',
-        score: 100,
-        action: { kind: 'coord', label: tp.label, lat: tp.lat, lon: tp.lon },
-      });
+    this.listEl.querySelector('#btnCmdAiExecute')?.addEventListener('click', () => {
+      const d = this.aiState?.dossier;
+      if (!d) return;
+      this.close();
+      this.callbacks.onExecuteSpatialCommand?.(d);
+    });
+    this.listEl.querySelector('#btnCmdAiLiveCam')?.addEventListener('click', () => {
+      const src = this.aiState?.dossier?.metrics?.nearestHlsSource;
+      if (!src) return;
+      this.close();
+      this.callbacks.onInspectLiveVideo?.(src);
     });
     this.listEl.querySelector('#btnCmdAiDismiss')?.addEventListener('click', () => {
       this.aiState = null;

@@ -1,3 +1,4 @@
+import { renderLatticeAiRichHtml } from '../core/aiFormatter';
 import { escapeHtml, formatTabularNum } from '../core/format';
 import { computeGreatCircleArc, haversineKm } from '../core/geo';
 import {
@@ -274,14 +275,14 @@ export class InvestigateWorkspace {
           })()}
           ${
             s.aiAnswer
-              ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
-                  <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
-                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">LATTICE AI SYNTHESIS</strong>
+              ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);background:linear-gradient(155deg, color-mix(in srgb, var(--surface-panel) 94%, var(--neon-cyan) 6%), var(--surface-rail));">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">LATTICE MULTI-DOMAIN INTELLIGENCE BRIEF</strong>
                     <span class="epistemic-pill">${escapeHtml(s.aiProvider)}</span>
                   </div>
-                  <div style="white-space:pre-wrap;font-size:12px;color:var(--text-primary);">${escapeHtml(s.aiAnswer)}</div>
+                  ${renderLatticeAiRichHtml(s.aiAnswer)}
                 </div>`
-              : `<p style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);">Cascades autonomously across keyless external AI, live Wikimedia reference context, and active [E-#] platform evidence — or connects directly to your local Ollama / personal free key.</p>`
+              : `<p style="margin:8px 0 0;font-size:11.5px;color:var(--text-muted);">Synthesizes cross-domain operational intelligence grounded on loaded Kp, commodity FX, CISA KEV advisories, and NOAA METAR telemetry.</p>`
           }
         </div>
 
@@ -431,7 +432,12 @@ export class InvestigateWorkspace {
         const cur = this.state;
         const evidence = [
           { id: 'E-1', source: 'NOAA SWPC', kp: cur.kp ?? 'Unavailable', solarWindKmS: cur.solarWind ?? 'Unavailable' },
-          { id: 'E-2', source: 'Market Benchmarks', quotes: cur.quotes.slice(0, 4), eurUsd: cur.eurUsd ?? 'Unavailable' },
+          {
+            id: 'E-2',
+            source: 'Market Benchmarks',
+            quotes: cur.quotes.slice(0, 4).map((q) => ({ sym: q.sym, label: q.label, price: q.price, chgPct: `${q.chgPct}%` })),
+            eurUsd: cur.eurUsd ?? 'Unavailable',
+          },
           { id: 'E-3', source: 'NOAA METAR', metars: cur.metars.slice(0, 5).map((m) => ({ icao: m.icaoId, temp: m.temp, wind: m.wspd })) },
         ];
         const res = await queryLatticeAiBrief({ mode: 'brief', prompt, evidence });

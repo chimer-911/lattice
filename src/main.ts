@@ -801,6 +801,32 @@ export async function bootLattice(): Promise<void> {
           selectEntity({ kind: 'coord', label: a.label, lat: a.lat, lon: a.lon });
         }
       },
+      onExecuteSpatialCommand: (dossier) => {
+        shell.setState({
+          environment: 'explore',
+          perspective: dossier.recommendedPerspective,
+          mobilePane: 'map',
+        });
+        triggerPerspective(dossier.recommendedPerspective);
+        const layerPatch: Record<string, boolean> = {};
+        for (const k of dossier.recommendedLayers) layerPatch[k] = true;
+        globe?.updateState({ layers: layerPatch });
+        if (dossier.targetPlace) {
+          selectEntity({
+            kind: 'coord',
+            label: dossier.targetPlace.label,
+            lat: dossier.targetPlace.lat,
+            lon: dossier.targetPlace.lon,
+          });
+        } else if (dossier.metrics.peakEvent) {
+          selectEntity({ kind: 'event', event: dossier.metrics.peakEvent });
+        }
+      },
+      onInspectLiveVideo: (src) => {
+        shell.setState({ environment: 'explore', perspective: 'public_cameras', mobilePane: 'map' });
+        triggerPerspective('public_cameras');
+        selectEntity({ kind: 'camera', camera: liveSourceToCameraRecord(src) });
+      },
     },
   );
 
@@ -1064,6 +1090,7 @@ export async function bootLattice(): Promise<void> {
   // Preload Stage 1 verified HLS Live Video registry & update Hero telemetry
   void loadLiveVideoRegistry(metaRecord).then((hlsFeeds) => {
     feedCache.liveVideoSources = hlsFeeds;
+    palette.updateVideoSources(hlsFeeds);
     const countrySet = new Set(hlsFeeds.map((f) => f.countryCode));
     landingHero.updateMetrics({
       liveVideoFeeds: hlsFeeds.length,

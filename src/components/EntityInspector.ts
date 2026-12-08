@@ -1,3 +1,4 @@
+import { renderLatticeAiRichHtml } from '../core/aiFormatter';
 import { escapeHtml, formatTabularNum } from '../core/format';
 import { haversineKm, type DecodedCountry } from '../core/geo';
 import { getCountryLiveVideoCoverage, NO_LIVE_VIDEO_MESSAGE, type LiveVideoSource } from '../core/liveVideo';
@@ -442,11 +443,11 @@ export function renderEntityInspectorTab(
         ${
           ctx.aiBrief?.text
             ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                  <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">AI INTERPRETATION</strong>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">SITUATIONAL INTELLIGENCE BRIEF</strong>
                   <span class="epistemic-pill">${escapeHtml(ctx.aiBrief.providerUsed || 'keyless')}</span>
                 </div>
-                <div style="white-space:pre-wrap;font-size:12px;color:var(--text-primary);">${escapeHtml(ctx.aiBrief.text)}</div>
+                ${renderLatticeAiRichHtml(ctx.aiBrief.text)}
               </div>`
             : ''
         }

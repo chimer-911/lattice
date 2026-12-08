@@ -1583,7 +1583,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const cmdTs = fs.readFileSync(path.join(ROOT, 'src/components/CommandPalette.ts'), 'utf8');
     expect(cmdTs).toContain('/api/v1/nominatim?q=');
     expect(cmdTs).toContain('clusterPlaceCandidates');
-    expect(cmdTs).toContain('queryLatticeAiBrief');
+    expect(cmdTs).toContain('runSpatialCommandOrchestration');
     expect(cmdTs).toContain('data-cmd-ai');
     expect(cmdTs).toContain('latticeCmdAiCard');
   });
@@ -1753,6 +1753,39 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(monTs).toContain('btnSweepWatchedVideos');
     expect(monTs).toContain('Stage 6 Watchlist Live Video Streams');
     expect(inspTs).toContain('btnWatchHlsFeed');
+  });
+
+  it('Autonomous Spatial Command Orchestrator & Rich AI Formatter: themes sections/citations & maps multi-sensor intent', async () => {
+    const { renderLatticeAiRichHtml } = await import('../src/core/aiFormatter');
+    const { inferSpatialIntent } = await import('../src/services/spatialOrchestratorService');
+
+    const rich = renderLatticeAiRichHtml(
+      '### Observed Signals\n- **Maritime:** CRITICAL chokepoint traffic [E-1]\n- **Status:** LIVE',
+    );
+    expect(rich).toContain('ai-rich-hdr tone-cyan');
+    expect(rich).toContain('ai-cite-chip');
+    expect(rich).toContain('ai-kw-alert');
+    expect(rich).toContain('ai-kw-ok');
+    expect(rich).not.toContain('###');
+    expect(rich).not.toContain('**');
+
+    const marIntent = inferSpatialIntent('Assess maritime disruption risk near Strait of Hormuz');
+    expect(marIntent.perspective).toBe('mobility_oceans');
+    expect(marIntent.layers).toContain('chokepoints');
+    expect(marIntent.layers).toContain('ais');
+
+    const airIntent = inferSpatialIntent('Check airspace flights around JFK airport');
+    expect(airIntent.perspective).toBe('aviation');
+    expect(airIntent.layers).toContain('flights');
+
+    const cmdTs = fs.readFileSync(path.join(ROOT, 'src/components/CommandPalette.ts'), 'utf8');
+    const orchTs = fs.readFileSync(path.join(ROOT, 'src/services/spatialOrchestratorService.ts'), 'utf8');
+    const invTs = fs.readFileSync(path.join(ROOT, 'src/components/InvestigateView.ts'), 'utf8');
+    expect(cmdTs).toContain('SPATIAL COMMAND DOSSIER');
+    expect(cmdTs).toContain('btnCmdAiExecute');
+    expect(cmdTs).toContain('cmd-sensor-grid');
+    expect(orchTs).toContain('Number(p[3] || 0)');
+    expect(invTs).toContain('chgPct: `${q.chgPct}%`');
   });
 });
 
