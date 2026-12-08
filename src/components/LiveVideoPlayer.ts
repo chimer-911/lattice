@@ -46,6 +46,9 @@ export class LiveHlsPlayerController {
   private health: LivePlaybackHealth = 'CONNECTING';
   private activeUrl: string;
   private triedProxyFallback = false;
+  private bufferingDebounceTimer: number | null = null;
+  private lastPlayheadTime = -1;
+  private stalledTicks = 0;
 
   constructor(container: HTMLElement, opts: LiveHlsPlayerOptions) {
     this.container = container;
@@ -233,29 +236,52 @@ export class LiveHlsPlayerController {
       this.hlsInstance.currentLevel = Number(this.qualitySel.value);
     });
 
-    v.addEventListener('playing', () => {
-      if (this.destroyed) return;
+    const markPlayingIfReady = () => {
+      if (this.destroyed || !this.videoEl) return;
+      if (this.bufferingDebounceTimer !== null) {
+        window.clearTimeout(this.bufferingDebounceTimer);
+        this.bufferingDebounceTimer = null;
+      }
       this.retryCount = 0;
+      this.stalledTicks = 0;
       if (this.playBtn) this.playBtn.textContent = 'Pause';
-      this.setHealth('LIVE', 'Playing live video stream');
+      if (this.health !== 'LIVE') {
+        this.setHealth('LIVE', 'Playing live video stream');
+      }
+    };
+
+    v.addEventListener('playing', markPlayingIfReady);
+    v.addEventListener('canplay', () => {
+      if (v.readyState >= 3 && !v.paused) markPlayingIfReady();
+    });
+    v.addEventListener('timeupdate', () => {
+      if (v.currentTime !== this.lastPlayheadTime && v.readyState >= 3 && !v.paused) {
+        this.lastPlayheadTime = v.currentTime;
+        markPlayingIfReady();
+      }
     });
 
     v.addEventListener('pause', () => {
       if (this.playBtn) this.playBtn.textContent = 'Play';
     });
 
+    const scheduleBufferingOverlay = (msg: string) => {
+      if (this.destroyed || this.health !== 'LIVE') return;
+      if (this.bufferingDebounceTimer !== null) return;
+      this.bufferingDebounceTimer = window.setTimeout(() => {
+        this.bufferingDebounceTimer = null;
+        if (!this.destroyed && this.videoEl && !this.videoEl.paused && this.videoEl.readyState < 3) {
+          this.setHealth('BUFFERING', msg);
+        }
+      }, 1200);
+    };
+
     v.addEventListener('waiting', () => {
-      if (this.destroyed) return;
-      if (this.health === 'LIVE') {
-        this.setHealth('BUFFERING', 'Buffering incoming live video segments...');
-      }
+      scheduleBufferingOverlay('Buffering incoming live video segments...');
     });
 
     v.addEventListener('stalled', () => {
-      if (this.destroyed) return;
-      if (this.health === 'LIVE') {
-        this.setHealth('BUFFERING', 'Waiting for next upstream HLS chunk...');
-      }
+      scheduleBufferingOverlay('Waiting for next upstream HLS chunk...');
     });
   }
 
@@ -300,20 +326,24 @@ export class LiveHlsPlayerController {
 
     const hls = new Hls({
       enableWorker: true,
-      lowLatencyMode: true,
-      liveSyncDurationCount: 1,
-      liveMaxLatencyDurationCount: 4,
+      lowLatencyMode: false,
+      liveSyncDurationCount: 2,
+      liveMaxLatencyDurationCount: 6,
       capLevelToPlayerSize: true,
-      startLevel: 0,
-      abrEwmaDefaultEstimate: 1_500_000,
+      startLevel: -1,
+      abrEwmaDefaultEstimate: 1_200_000,
       startFragPrefetch: true,
-      backBufferLength: 6,
-      maxBufferLength: 4,
-      maxMaxBufferLength: 8,
-      manifestLoadingTimeOut: 2500,
-      manifestLoadingMaxRetry: 1,
-      levelLoadingTimeOut: 3200,
-      fragLoadingTimeOut: 4000,
+      backBufferLength: 15,
+      maxBufferLength: 24,
+      maxMaxBufferLength: 45,
+      nudgeOffset: 0.25,
+      nudgeMaxRetry: 6,
+      manifestLoadingTimeOut: 8000,
+      manifestLoadingMaxRetry: 3,
+      levelLoadingTimeOut: 8000,
+      levelLoadingMaxRetry: 4,
+      fragLoadingTimeOut: 12000,
+      fragLoadingMaxRetry: 4,
     });
     this.hlsInstance = hls;
 
@@ -337,6 +367,18 @@ export class LiveHlsPlayerController {
 
     hls.on(Hls.Events.LEVEL_SWITCHED, () => {
       this.updateTelemetryText();
+    });
+
+    hls.on(Hls.Events.FRAG_BUFFERED, () => {
+      if (!this.destroyed && this.videoEl && !this.videoEl.paused && this.videoEl.readyState >= 3) {
+        if (this.bufferingDebounceTimer !== null) {
+          window.clearTimeout(this.bufferingDebounceTimer);
+          this.bufferingDebounceTimer = null;
+        }
+        if (this.health === 'BUFFERING' || this.health === 'RECONNECTING') {
+          this.setHealth('LIVE', 'Playing live video stream');
+        }
+      }
     });
 
     hls.on(Hls.Events.ERROR, (_ev, data) => {
@@ -401,6 +443,24 @@ export class LiveHlsPlayerController {
     this.updateTelemetryText();
     this.bufferMonitorTimer = window.setInterval(() => {
       this.updateTelemetryText();
+      const v = this.videoEl;
+      if (!this.destroyed && v && !v.paused && this.hlsInstance) {
+        if (v.currentTime === this.lastPlayheadTime && v.currentTime > 0) {
+          this.stalledTicks++;
+          if (this.stalledTicks >= 5) {
+            this.stalledTicks = 0;
+            const livePos = this.hlsInstance.liveSyncPosition;
+            if (typeof livePos === 'number' && Number.isFinite(livePos) && Math.abs(livePos - v.currentTime) > 1.5) {
+              v.currentTime = livePos;
+            }
+            this.hlsInstance.startLoad();
+            void v.play().catch(() => {});
+          }
+        } else {
+          this.stalledTicks = 0;
+          this.lastPlayheadTime = v.currentTime;
+        }
+      }
     }, 1000);
   }
 
@@ -447,6 +507,10 @@ export class LiveHlsPlayerController {
   }
 
   private clearTimers(): void {
+    if (this.bufferingDebounceTimer !== null) {
+      window.clearTimeout(this.bufferingDebounceTimer);
+      this.bufferingDebounceTimer = null;
+    }
     if (this.retryTimer !== null) {
       window.clearTimeout(this.retryTimer);
       this.retryTimer = null;

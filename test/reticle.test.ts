@@ -1752,7 +1752,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const monTs = fs.readFileSync(path.join(ROOT, 'src/components/MonitorView.ts'), 'utf8');
     const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
     expect(monTs).toContain('btnSweepWatchedVideos');
-    expect(monTs).toContain('Stage 6 Watchlist Live Video Streams');
+    expect(monTs).toContain('Pinned CCTV Video Anomaly Sensors');
     expect(inspTs).toContain('btnWatchHlsFeed');
   });
 
@@ -1883,7 +1883,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(shellTs).toContain('requestAnimationFrame');
 
     expect(playerTs).toContain('preloadHlsRuntime');
-    expect(playerTs).toContain('lowLatencyMode: true');
+    expect(playerTs).toContain('lowLatencyMode: false');
     expect(playerTs).toContain('TacticalHudController');
     expect(tacTs).toContain('extractMotionBoxes');
     expect(tacTs).toContain('sobel_edge');
@@ -1937,6 +1937,18 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
     expect(handlers).toContain('routeStartMs');
     expect(handlers).toContain('gemini-4-neon');
+    expect(handlers).toContain('no-store, no-cache, must-revalidate, max-age=0');
+
+    const hlsTs = fs.readFileSync(path.join(ROOT, 'src/components/LiveVideoPlayer.ts'), 'utf8');
+    expect(hlsTs).toContain('lowLatencyMode: false');
+    expect(hlsTs).toContain('maxBufferLength: 24');
+    expect(hlsTs).toContain('FRAG_BUFFERED');
+
+    const monTs = fs.readFileSync(path.join(ROOT, 'src/components/MonitorView.ts'), 'utf8');
+    expect(monTs).toContain('btnMonExtSync');
+    expect(monTs).toContain('btnMonAiTriage');
+    expect(monTs).toContain('data-mon-enrich');
+    expect(monTs).toContain('data-mon-ai-act');
   });
 });
 
