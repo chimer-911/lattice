@@ -1862,9 +1862,34 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
     const qView = fs.readFileSync(path.join(ROOT, 'src/components/QuantMarketsView.ts'), 'utf8');
     expect(handlers).toContain("type === 'quant_terminal'");
-    expect(qView).toContain('renderPriceKalmanMonteCarloSvg');
+    expect(qView).toContain('TradingChartCanvas');
+    expect(qView).toContain('btnToggleTickStream');
     expect(qView).toContain('renderEfficiencyFrontierSvg');
     expect(qView).toContain('renderCorrelationHeatmap');
+  });
+
+  it('JARVIS CCTV Tactical HUD, Multi-Agency Overpass/Weather/Airspace Recon, Trading Canvas & 60fps Smoothness', () => {
+    const handlers = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
+    const shellTs = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+    const playerTs = fs.readFileSync(path.join(ROOT, 'src/components/LiveVideoPlayer.ts'), 'utf8');
+    const tacTs = fs.readFileSync(path.join(ROOT, 'src/services/cctvTacticalEngine.ts'), 'utf8');
+    const inspTs = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    const chartTs = fs.readFileSync(path.join(ROOT, 'src/components/TradingChartCanvas.ts'), 'utf8');
+
+    expect(handlers).toContain("type === 'tactical_recon'");
+    expect(handlers).toContain("type === 'quant_tick'");
+    expect(shellTs).toContain("label: 'Markets'");
+    expect(shellTs).not.toContain('Alpha Markets');
+    expect(shellTs).toContain('requestAnimationFrame');
+
+    expect(playerTs).toContain('preloadHlsRuntime');
+    expect(playerTs).toContain('lowLatencyMode: true');
+    expect(playerTs).toContain('TacticalHudController');
+    expect(tacTs).toContain('extractMotionBoxes');
+    expect(tacTs).toContain('sobel_edge');
+    expect(inspTs).toContain('Multi-Agency Tactical Registry');
+    expect(inspTs).toContain('Police Scan');
+    expect(chartTs).toContain('updateLiveTick');
   });
 });
 

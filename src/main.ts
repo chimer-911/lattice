@@ -11,6 +11,7 @@ import {
   fetchCountryIntelBundle,
   fetchElevationPath,
   fetchStacFootprints,
+  fetchTacticalRecon,
   loadSourceRegistryFromServer,
 } from './data/gateway';
 import type { BasemapId, CityFeatureItem, GlobeWorkspace as GlobeWorkspaceType } from './map/GlobeWorkspace';
@@ -25,7 +26,7 @@ import {
   type RelatedJumpTarget,
   type SelectedLatticeEntity,
 } from './components/EntityInspector';
-import { LiveHlsPlayerController } from './components/LiveVideoPlayer';
+import { LiveHlsPlayerController, preloadHlsRuntime } from './components/LiveVideoPlayer';
 import { SourcesModal } from './components/SourcesModal';
 import { VideoExplorerDrawer } from './components/VideoExplorerDrawer';
 import { LandingHero } from './components/LandingHero';
@@ -172,6 +173,7 @@ export async function bootLattice(): Promise<void> {
 
   const renderActiveEnvironment = async () => {
     const env = shell.getState().environment;
+    if (env !== 'markets') quantMarketsWs.stopLiveStream();
     const overlay = shell.getEnvironmentOverlay();
     if (!overlay) return;
 
@@ -355,7 +357,7 @@ export async function bootLattice(): Promise<void> {
     if (isSamePlayingHls && bodyEl && curCam) {
       const reconHost = bodyEl.querySelector('#inspectorReconSlot');
       if (reconHost) {
-        reconHost.outerHTML = renderLiveSpatialReconSection(liveTelemetry);
+        reconHost.outerHTML = renderLiveSpatialReconSection(liveTelemetry, pos);
         wireReconActionButtons(bodyEl);
       }
       const probe = liveTelemetry?.hlsProbe?.streamId === curCam.id ? liveTelemetry.hlsProbe : undefined;
@@ -614,6 +616,15 @@ export async function bootLattice(): Promise<void> {
       renderCurrentInspector('overview');
     };
 
+    body.querySelectorAll<HTMLElement>('[data-vintel-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const promptText = btn.getAttribute('data-vintel-preset') || '';
+        const inp = body.querySelector<HTMLInputElement>('#hlsQaInput');
+        if (inp) inp.value = promptText;
+        void runStage5VideoAnalysis(promptText);
+      });
+    });
+
     body.querySelector('#btnAnalyzeLiveFrame')?.addEventListener('click', () => {
       const q = body.querySelector<HTMLInputElement>('#hlsQaInput')?.value || '';
       void runStage5VideoAnalysis(q);
@@ -651,7 +662,7 @@ export async function bootLattice(): Promise<void> {
     liveTelemetry = { ...(liveTelemetry || {}), loading: true };
     if (shell.getState().inspectorTab === 'overview') renderCurrentInspector('overview');
 
-    const [wxJson, elevRes, newsJson, omms] = await Promise.all([
+    const [wxJson, elevRes, newsJson, omms, tacRecon] = await Promise.all([
       fetchJsonSafe<{
         weather?: { temperature_2m?: number; wind_speed_10m?: number; cloud_cover?: number };
         air?: { us_aqi?: number; pm2_5?: number };
@@ -663,6 +674,7 @@ export async function bootLattice(): Promise<void> {
           )
         : Promise.resolve(null),
       loadSatelliteOmms(feedCache),
+      fetchTacticalRecon(lat, lon).catch(() => null),
     ]);
 
     if (selectedEntity !== target) return;
@@ -687,6 +699,7 @@ export async function bootLattice(): Promise<void> {
       elevationM,
       overpasses: overpasses.map((op) => ({ name: op.name, noradId: op.noradId, etaMin: op.etaMin, distKm: op.distKm })),
       newsItems: newsJson?.items || [],
+      tacticalRecon: tacRecon,
     };
     renderCurrentInspector(shell.getState().inspectorTab);
   };
@@ -1153,7 +1166,10 @@ export async function bootLattice(): Promise<void> {
   applyTimelineWindow(shell.getState().timeWindowHours, shell.getState().timelineOffsetPct);
   updateHudAndBadges();
 
-  // Preload Stage 1 verified HLS Live Video registry & update Hero telemetry
+  // Pre-warm HLS runtime cleanly in idle slice + preload live video registry
+  window.setTimeout(() => {
+    void preloadHlsRuntime();
+  }, 1500);
   void loadLiveVideoRegistry(metaRecord).then((hlsFeeds) => {
     feedCache.liveVideoSources = hlsFeeds;
     palette.updateVideoSources(hlsFeeds);

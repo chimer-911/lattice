@@ -76,7 +76,7 @@
 .env-tab[data-env="explore"].active { border-bottom-color: var(--neon-green); color: var(--neon-green); }
 .env-tab[data-env="investigate"].active { border-bottom-color: var(--neon-pink); color: var(--neon-pink); }
 .env-tab[data-env="compare"].active { border-bottom-color: var(--neon-yellow); color: var(--neon-yellow); }
-.env-tab[data-env="markets"].active { border-bottom-color: var(--neon-red); color: var(--neon-red); }
+.env-tab[data-env="markets"].active { border-bottom-color: #22e58b; color: #22e58b; background: rgba(5, 7, 10, 0.72); }
 .env-tab[data-env="monitor"].active { border-bottom-color: var(--neon-orange); color: var(--neon-orange); }
 .env-tab[data-env="saved"].active { border-bottom-color: var(--neon-violet); color: var(--neon-violet); }
 
@@ -1142,6 +1142,15 @@
   background: #04060a;
 }
 
+.hls-hud-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+
 .hls-overlay {
   position: absolute;
   inset: 0;
@@ -1922,7 +1931,7 @@
 }
 
 .lattice-emblem.emblem-animated .emblem-focus-node {
-  animation: neonPulseGlow 2.4s ease-in-out infinite;
+  opacity: 0.95;
 }
 
 /* Cross-App Neon Parallax Backdrop & Tab Motion */

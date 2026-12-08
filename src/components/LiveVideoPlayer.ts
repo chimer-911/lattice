@@ -1,5 +1,12 @@
 import { escapeHtml } from '../core/format';
 import type { LivePlaybackHealth } from '../core/liveVideo';
+import { TacticalHudController, type TacticalCvMetrics, type TacticalVisionMode } from '../services/cctvTacticalEngine';
+
+let hlsModulePromise: Promise<typeof import('hls.js')> | null = null;
+export function preloadHlsRuntime(): Promise<typeof import('hls.js')> {
+  if (!hlsModulePromise) hlsModulePromise = import('hls.js');
+  return hlsModulePromise;
+}
 
 export interface LiveHlsPlayerOptions {
   streamId: string;
@@ -27,6 +34,9 @@ export class LiveHlsPlayerController {
   private qualitySel: HTMLSelectElement | null = null;
   private playBtn: HTMLButtonElement | null = null;
   private muteBtn: HTMLButtonElement | null = null;
+  private cvTelemetryEl: HTMLElement | null = null;
+  private hudCtrl: TacticalHudController | null = null;
+  private lastCvMetrics: TacticalCvMetrics | null = null;
 
   private hlsInstance: import('hls.js').default | null = null;
   private destroyed = false;
@@ -88,6 +98,8 @@ export class LiveHlsPlayerController {
     this.destroyed = true;
     this.clearTimers();
     this.teardownHls();
+    this.hudCtrl?.destroy();
+    this.hudCtrl = null;
     if (this.videoEl) {
       try {
         this.videoEl.pause();
@@ -95,6 +107,10 @@ export class LiveHlsPlayerController {
         this.videoEl.load();
       } catch {}
     }
+  }
+
+  getLatestCvMetrics(): TacticalCvMetrics | null {
+    return this.lastCvMetrics;
   }
 
   private renderShell(): void {
@@ -109,6 +125,7 @@ export class LiveHlsPlayerController {
             autoplay
             crossorigin="anonymous"
           ></video>
+          <canvas id="hlsHudCanvas" class="hls-hud-canvas" aria-hidden="true"></canvas>
           <div class="hls-overlay" id="hlsLiveStatusOverlay">
             <span class="hls-overlay-dot"></span>
             <span class="hls-overlay-msg" id="hlsOverlayMsg">Connecting to live HLS playlist...</span>
@@ -117,13 +134,19 @@ export class LiveHlsPlayerController {
             <span class="epistemic-pill" id="hlsPlayerHealthBadge">CONNECTING</span>
           </div>
         </div>
-        <div class="hls-controls-bar">
+        <div class="hls-controls-bar" style="flex-wrap:wrap;gap:4px;">
           <div class="hls-ctrl-left">
             <button type="button" class="util-btn" id="btnHlsPlayPause" style="height:24px;padding:0 8px;font-size:11px;">Pause</button>
             <button type="button" class="util-btn" id="btnHlsMute" style="height:24px;padding:0 8px;font-size:11px;">Unmute</button>
-            <button type="button" class="util-btn" id="btnHlsRetry" style="height:24px;padding:0 8px;font-size:11px;">Reconnect</button>
+            <button type="button" class="util-btn" id="btnHlsRetry" style="height:24px;padding:0 8px;font-size:11px;">Sync</button>
           </div>
           <div class="hls-ctrl-right">
+            <div class="range-seg" role="group" aria-label="JARVIS HUD Vision Optics" style="height:24px;">
+              <button type="button" class="range-btn active" data-hud-mode="cv_track" style="padding:0 6px;font-size:10px;" title="Real-time Motion & Target Tracking">CV</button>
+              <button type="button" class="range-btn" data-hud-mode="sobel_edge" style="padding:0 6px;font-size:10px;" title="Sobel Structural Edge Map">EDGE</button>
+              <button type="button" class="range-btn" data-hud-mode="thermal" style="padding:0 6px;font-size:10px;" title="Night Gain / False Thermal IR">IR</button>
+              <button type="button" class="range-btn" data-hud-mode="off" style="padding:0 6px;font-size:10px;">RAW</button>
+            </div>
             <select id="hlsLevelSel" class="hls-quality-sel" aria-label="Stream quality" hidden>
               <option value="-1">Auto ABR</option>
             </select>
@@ -131,7 +154,10 @@ export class LiveHlsPlayerController {
           </div>
         </div>
         <div class="hls-telemetry-bar tabular" id="hlsTelemetryBar">
-          Initializing HLS adaptive buffer...
+          Initializing low-latency HLS buffer...
+        </div>
+        <div class="hls-telemetry-bar tabular" id="hlsCvTelemetryBar" style="color:var(--neon-green);border-top-color:rgba(34,229,139,0.18);">
+          HUD STANDBY · Awaiting live pixels for Sobel/Motion analysis...
         </div>
       </div>
     `;
@@ -141,9 +167,21 @@ export class LiveHlsPlayerController {
     this.statusTextEl = this.container.querySelector('#hlsOverlayMsg');
     this.badgeEl = this.container.querySelector('#hlsPlayerHealthBadge');
     this.metaEl = this.container.querySelector('#hlsTelemetryBar');
+    this.cvTelemetryEl = this.container.querySelector('#hlsCvTelemetryBar');
     this.qualitySel = this.container.querySelector('#hlsLevelSel');
     this.playBtn = this.container.querySelector('#btnHlsPlayPause');
     this.muteBtn = this.container.querySelector('#btnHlsMute');
+
+    const hudCanvas = this.container.querySelector<HTMLCanvasElement>('#hlsHudCanvas');
+    if (this.videoEl && hudCanvas) {
+      this.hudCtrl = new TacticalHudController(this.videoEl, hudCanvas, (m) => {
+        this.lastCvMetrics = m;
+        if (!this.cvTelemetryEl || this.destroyed) return;
+        this.cvTelemetryEl.textContent = m.corsReadable
+          ? `${m.congestionLabel} · Clarity ${m.clarityPct}% · Motion ${m.motionPct}% · Targets ${m.trackedTargets} · Luma ${m.lumaPct}%`
+          : 'HUD RETICLE · Upstream cross-origin pixels restricted (telemetry active)';
+      });
+    }
 
     this.bindControls();
   }
@@ -169,6 +207,15 @@ export class LiveHlsPlayerController {
 
     this.container.querySelector('#btnHlsRetry')?.addEventListener('click', () => {
       this.retry();
+    });
+
+    this.container.querySelectorAll<HTMLElement>('[data-hud-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = (btn.getAttribute('data-hud-mode') as TacticalVisionMode) || 'cv_track';
+        this.container.querySelectorAll<HTMLElement>('[data-hud-mode]').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        this.hudCtrl?.setMode(mode);
+      });
     });
 
     this.container.querySelector('#btnHlsFullscreen')?.addEventListener('click', () => {
@@ -217,7 +264,7 @@ export class LiveHlsPlayerController {
     this.setHealth('CONNECTING', 'Loading live HLS (.m3u8) manifest...');
 
     try {
-      const mod = await import('hls.js');
+      const mod = await preloadHlsRuntime();
       if (this.destroyed || !this.videoEl) return;
       const Hls = mod.default;
 
@@ -253,18 +300,20 @@ export class LiveHlsPlayerController {
 
     const hls = new Hls({
       enableWorker: true,
-      lowLatencyMode: false,
+      lowLatencyMode: true,
+      liveSyncDurationCount: 1,
+      liveMaxLatencyDurationCount: 4,
       capLevelToPlayerSize: true,
       startLevel: 0,
-      abrEwmaDefaultEstimate: 1_200_000,
+      abrEwmaDefaultEstimate: 1_500_000,
       startFragPrefetch: true,
-      backBufferLength: 8,
-      maxBufferLength: 6,
-      maxMaxBufferLength: 12,
-      manifestLoadingTimeOut: 4500,
+      backBufferLength: 6,
+      maxBufferLength: 4,
+      maxMaxBufferLength: 8,
+      manifestLoadingTimeOut: 3500,
       manifestLoadingMaxRetry: 1,
-      levelLoadingTimeOut: 5000,
-      fragLoadingTimeOut: 6500,
+      levelLoadingTimeOut: 4000,
+      fragLoadingTimeOut: 4500,
     });
     this.hlsInstance = hls;
 

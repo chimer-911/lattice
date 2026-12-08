@@ -815,8 +815,12 @@ export interface QuantAssetSeries {
   sym: string;
   name: string;
   sector: string;
+  timeframe?: string;
   provider: string;
   dates: string[];
+  opens?: number[];
+  highs?: number[];
+  lows?: number[];
   closes: number[];
   volumes: number[];
 }
@@ -837,8 +841,60 @@ export interface QuantTerminalPayload {
   fxRates: Record<string, number>;
 }
 
-export async function fetchQuantTerminalData(symbol = '', signal?: AbortSignal): Promise<QuantTerminalPayload> {
-  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
-  const res = await jsonGet<{ data?: QuantTerminalPayload } & QuantTerminalPayload>(`/api/v1/quant_terminal${qs}`, 12000, signal);
+export async function fetchQuantTerminalData(symbol = '', tf = '1D', signal?: AbortSignal): Promise<QuantTerminalPayload> {
+  const qs = new URLSearchParams();
+  if (symbol) qs.set('symbol', symbol);
+  if (tf) qs.set('tf', tf);
+  const res = await jsonGet<{ data?: QuantTerminalPayload } & QuantTerminalPayload>(
+    `/api/v1/quant_terminal?${qs.toString()}`,
+    12000,
+    signal,
+  );
+  return res?.data || res;
+}
+
+export interface QuantTickPayload {
+  symbol: string;
+  price: number | null;
+  prevClose: number | null;
+  ts: string;
+  orderbookBtc: QuantTerminalPayload['orderbookBtc'];
+}
+
+export async function fetchQuantTick(symbol: string, signal?: AbortSignal): Promise<QuantTickPayload> {
+  const res = await jsonGet<{ data?: QuantTickPayload } & QuantTickPayload>(
+    `/api/v1/quant_tick?symbol=${encodeURIComponent(symbol)}`,
+    5000,
+    signal,
+  );
+  return res?.data || res;
+}
+
+export interface TacticalReconPayload {
+  source: string;
+  coords: { lat: number; lon: number };
+  reverseAddress: string | null;
+  addressParts: Record<string, string> | null;
+  weatherNowcast: {
+    tempC: number | null;
+    humidityPct: number | null;
+    precipMm: number | null;
+    cloudPct: number | null;
+    visibilityKm: number | null;
+    windKmh: number | null;
+    gustsKmh: number | null;
+    precipProbPct: number | null;
+  };
+  overheadAircraft: Array<{ hex: string; flight: string; typeCode: string; altFt: number | null; gsKt: number | null; milFlag: boolean }>;
+  nearbyInfrastructure: Array<{ name: string; kind: string; distKm: number }>;
+  wikiLandmarks: Array<{ title: string; distM: number; url: string }>;
+}
+
+export async function fetchTacticalRecon(lat: number, lon: number, signal?: AbortSignal): Promise<TacticalReconPayload> {
+  const res = await jsonGet<{ data?: TacticalReconPayload } & TacticalReconPayload>(
+    `/api/v1/tactical_recon?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}`,
+    8500,
+    signal,
+  );
   return res?.data || res;
 }

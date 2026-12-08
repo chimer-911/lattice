@@ -134,11 +134,20 @@ export class InvestigateWorkspace {
     this.loadedOnce = true;
     this.state.loadingFeeds = true;
 
+    let coalesceTimer: number | null = null;
+    const scheduleUpdate = () => {
+      if (!onUpdate || coalesceTimer !== null) return;
+      coalesceTimer = window.setTimeout(() => {
+        coalesceTimer = null;
+        onUpdate();
+      }, 180);
+    };
+
     const coreTasks = Promise.allSettled([
       fetchMetars()
         .then((metarRes) => {
           this.state.metars = metarRes.value?.metars || [];
-          onUpdate?.();
+          scheduleUpdate();
         })
         .catch(() => {}),
       fetchGlobalStreams(force)
@@ -149,20 +158,24 @@ export class InvestigateWorkspace {
           this.state.bz = parsedSwx?.bz;
           this.state.quotes = streams.markets.data?.quotes || [];
           this.state.kevList = ((streams.kev.data?.latest as InvestigateCacheState['kevList']) || []).slice(0, 5);
-          onUpdate?.();
+          scheduleUpdate();
         })
         .catch(() => {}),
       fetchEcbAndFredMulti()
         .then(([ecbRes]) => {
           const ecbRows = ecbRes.data?.ecb || [];
           this.state.eurUsd = ecbRows.length ? ecbRows[ecbRows.length - 1]?.usdPerEur : undefined;
-          onUpdate?.();
+          scheduleUpdate();
         })
         .catch(() => {}),
     ]);
 
-    const entTasks = this.loadEnterpriseFeeds(force, onUpdate);
+    const entTasks = this.loadEnterpriseFeeds(force, scheduleUpdate);
     this.inflightLoad = Promise.all([coreTasks, entTasks]).then(() => {
+      if (coalesceTimer !== null) {
+        window.clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
       this.state.loadingFeeds = false;
       this.inflightLoad = null;
       onUpdate?.();

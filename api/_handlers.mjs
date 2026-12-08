@@ -1757,6 +1757,14 @@ export async function handleIntelProxy(req, res) {
 
     if (type === 'quant_terminal') {
       const customSym = String(q.symbol || '').trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 16);
+      const tfParam = String(q.tf || '1D').trim();
+      const tfMap = {
+        '5m': { range: '1d', interval: '5m', krakInterval: 5, label: '5m Intraday' },
+        '15m': { range: '5d', interval: '15m', krakInterval: 15, label: '15m Intraday' },
+        '1h': { range: '1mo', interval: '1h', krakInterval: 60, label: '1h Hourly' },
+        '1D': { range: '3mo', interval: '1d', krakInterval: 1440, label: '1D Daily' },
+      };
+      const tfCfg = tfMap[tfParam] || tfMap['1D'];
       const baseCatalog = [
         { sym: 'SPY', name: 'S&P 500 ETF', sector: 'Equity Index' },
         { sym: 'QQQ', name: 'Nasdaq 100 Tech', sector: 'Big Tech' },
@@ -1778,29 +1786,42 @@ export async function handleIntelProxy(req, res) {
       const fetchYahooSeries = async (item) => {
         try {
           const r = await fetch(
-            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.sym)}?range=3mo&interval=1d`,
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.sym)}?range=${tfCfg.range}&interval=${tfCfg.interval}`,
             { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(5500) },
           );
           if (!r.ok) return null;
           const j = await r.json();
           const res0 = j?.chart?.result?.[0];
           const timestamps = res0?.timestamp || [];
-          const closesRaw = res0?.indicators?.quote?.[0]?.close || [];
-          const volumesRaw = res0?.indicators?.quote?.[0]?.volume || [];
+          const q0 = res0?.indicators?.quote?.[0] || {};
+          const opensRaw = q0.open || [];
+          const highsRaw = q0.high || [];
+          const lowsRaw = q0.low || [];
+          const closesRaw = q0.close || [];
+          const volumesRaw = q0.volume || [];
           const dates = [];
+          const opens = [];
+          const highs = [];
+          const lows = [];
           const closes = [];
           const volumes = [];
           for (let i = 0; i < closesRaw.length; i++) {
             const c = closesRaw[i];
             if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+              const o = typeof opensRaw[i] === 'number' && Number.isFinite(opensRaw[i]) ? opensRaw[i] : c;
+              const h = typeof highsRaw[i] === 'number' && Number.isFinite(highsRaw[i]) ? highsRaw[i] : Math.max(o, c);
+              const l = typeof lowsRaw[i] === 'number' && Number.isFinite(lowsRaw[i]) ? lowsRaw[i] : Math.min(o, c);
+              opens.push(Number(o.toFixed(4)));
+              highs.push(Number(h.toFixed(4)));
+              lows.push(Number(l.toFixed(4)));
               closes.push(Number(c.toFixed(4)));
               volumes.push(Number(volumesRaw[i] || 0));
               const ts = timestamps[i];
-              dates.push(ts ? new Date(ts * 1000).toISOString().slice(0, 10) : '');
+              dates.push(ts ? new Date(ts * 1000).toISOString().slice(0, tfParam === '1D' ? 10 : 16).replace('T', ' ') : '');
             }
           }
-          if (closes.length < 10) return null;
-          return { ...item, provider: 'Yahoo Finance 3M Daily', dates, closes, volumes };
+          if (closes.length < 8) return null;
+          return { ...item, timeframe: tfParam, provider: `Yahoo Finance ${tfCfg.label}`, dates, opens, highs, lows, closes, volumes };
         } catch {
           return null;
         }
@@ -1808,19 +1829,23 @@ export async function handleIntelProxy(req, res) {
 
       const fetchKrakenFallback = async (pair, sym, name, sector) => {
         try {
-          const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=1440`, { signal: AbortSignal.timeout(5500) });
+          const r = await fetch(`https://api.kraken.com/0/public/OHLC?pair=${pair}&interval=${tfCfg.krakInterval}`, { signal: AbortSignal.timeout(5500) });
           if (!r.ok) return null;
           const j = await r.json();
           const key = Object.keys(j?.result || {}).find((k) => k !== 'last');
           const rows = key ? j.result[key] : [];
           if (!Array.isArray(rows) || rows.length < 15) return null;
-          const slice = rows.slice(-65);
+          const slice = rows.slice(-90);
           return {
             sym,
             name,
             sector,
-            provider: 'Kraken Public OHLC',
-            dates: slice.map((c) => new Date(Number(c[0]) * 1000).toISOString().slice(0, 10)),
+            timeframe: tfParam,
+            provider: `Kraken ${tfCfg.label}`,
+            dates: slice.map((c) => new Date(Number(c[0]) * 1000).toISOString().slice(0, tfParam === '1D' ? 10 : 16).replace('T', ' ')),
+            opens: slice.map((c) => Number(Number(c[1]).toFixed(4))),
+            highs: slice.map((c) => Number(Number(c[2]).toFixed(4))),
+            lows: slice.map((c) => Number(Number(c[3]).toFixed(4))),
             closes: slice.map((c) => Number(Number(c[4]).toFixed(4))),
             volumes: slice.map((c) => Number(c[6] || 0)),
           };
@@ -1888,7 +1913,127 @@ export async function handleIntelProxy(req, res) {
           : null,
         yieldCurve: { dgs10, t10y2y },
         fxRates: fxJ?.rates || {},
-      }, 90);
+      }, 45);
+    }
+
+    if (type === 'quant_tick') {
+      const sym = String(q.symbol || 'BTC-USD').trim().toUpperCase().replace(/[^A-Z0-9.=^-]/g, '').slice(0, 16);
+      const isBtc = sym.includes('BTC');
+      const krakPair = isBtc ? 'XBTUSD' : sym.includes('ETH') ? 'ETHUSD' : sym.includes('SOL') ? 'SOLUSD' : null;
+      const [yR, kR, dR] = await Promise.all([
+        fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=1d&interval=1m`, {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null),
+        krakPair ? fetch(`https://api.kraken.com/0/public/Ticker?pair=${krakPair}`, { signal: AbortSignal.timeout(3500) }).catch(() => null) : null,
+        fetch('https://api.kraken.com/0/public/Depth?pair=XBTUSD&count=8', { signal: AbortSignal.timeout(3500) }).catch(() => null),
+      ]);
+      const yJ = yR?.ok ? await yR.json().catch(() => null) : null;
+      const meta = yJ?.chart?.result?.[0]?.meta || {};
+      let livePrice = Number(meta.regularMarketPrice || 0) || null;
+      const kJ = kR?.ok ? await kR.json().catch(() => null) : null;
+      const kPairObj = kJ?.result ? Object.values(kJ.result)[0] : null;
+      if (!livePrice && kPairObj?.c?.[0]) livePrice = Number(kPairObj.c[0]);
+
+      const dJ = dR?.ok ? await dR.json().catch(() => null) : null;
+      const dPair = dJ?.result ? Object.values(dJ.result)[0] : null;
+      const bids = (dPair?.bids || []).slice(0, 6).map(([p, v]) => ({ price: Number(p), vol: Number(v) }));
+      const asks = (dPair?.asks || []).slice(0, 6).map(([p, v]) => ({ price: Number(p), vol: Number(v) }));
+      const bidNotionalUsd = Math.round(bids.reduce((s, b) => s + b.price * b.vol, 0));
+      const askNotionalUsd = Math.round(asks.reduce((s, a) => s + a.price * a.vol, 0));
+      const imbalance = bidNotionalUsd + askNotionalUsd > 0 ? Number(((bidNotionalUsd - askNotionalUsd) / (bidNotionalUsd + askNotionalUsd)).toFixed(3)) : 0;
+
+      return sendJson(res, 200, {
+        symbol: sym,
+        price: livePrice,
+        prevClose: Number(meta.chartPreviousClose || 0) || null,
+        ts: new Date().toISOString(),
+        orderbookBtc: { pair: 'XBT/USD', bids, asks, bidNotionalUsd, askNotionalUsd, imbalance },
+      }, 3);
+    }
+
+    if (type === 'tactical_recon') {
+      const lat = Number(q.lat);
+      const lon = Number(q.lon);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        return sendJson(res, 400, { error: 'lat and lon required for tactical_recon' }, 0);
+      }
+      const ua = { 'User-Agent': 'LatticeOSINT/2.0 (tactical@lattice-osint.dev)' };
+      const ovQuery = `[out:json][timeout:4];(node(around:6000,${lat.toFixed(4)},${lon.toFixed(4)})["amenity"~"police|hospital|fire_station"];node(around:8000,${lat.toFixed(4)},${lon.toFixed(4)})["power"="substation"];node(around:12000,${lat.toFixed(4)},${lon.toFixed(4)})["aeroway"~"aerodrome|helipad"];);out center 18;`;
+
+      const [wxR, adsbR, ovR, revR, wikiR] = await Promise.all([
+        fetch(
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,precipitation,cloud_cover,visibility,wind_speed_10m,wind_gusts_10m,weather_code&hourly=visibility,precipitation_probability&forecast_days=1`,
+          { signal: AbortSignal.timeout(4500) },
+        ).catch(() => null),
+        fetch(`https://opendata.adsb.fi/api/v2/lat/${lat.toFixed(3)}/lon/${lon.toFixed(3)}/dist/45`, { headers: ua, signal: AbortSignal.timeout(4500) }).catch(() => null),
+        fetch('https://overpass-api.de/api/interpreter', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...ua },
+          body: `data=${encodeURIComponent(ovQuery)}`,
+          signal: AbortSignal.timeout(4800),
+        }).catch(() => null),
+        fetch(`https://nominatim.openstreetmap.org/reverse?lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&format=jsonv2`, { headers: ua, signal: AbortSignal.timeout(4000) }).catch(() => null),
+        fetch(`https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=${lat.toFixed(4)}|${lon.toFixed(4)}&gsradius=4000&gslimit=4&format=json`, { headers: ua, signal: AbortSignal.timeout(4000) }).catch(() => null),
+      ]);
+
+      const wxJ = wxR?.ok ? await wxR.json().catch(() => null) : null;
+      const adsbJ = adsbR?.ok ? await adsbR.json().catch(() => null) : null;
+      const ovJ = ovR?.ok ? await ovR.json().catch(() => null) : null;
+      const revJ = revR?.ok ? await revR.json().catch(() => null) : null;
+      const wikiJ = wikiR?.ok ? await wikiR.json().catch(() => null) : null;
+
+      const curW = wxJ?.current || {};
+      const aircraft = (adsbJ?.ac || adsbJ?.aircraft || []).slice(0, 12).map((a) => ({
+        hex: a.hex || '',
+        flight: String(a.flight || a.r || a.hex || 'AIR').trim(),
+        typeCode: a.t || 'UNK',
+        altFt: typeof a.alt_baro === 'number' ? a.alt_baro : null,
+        gsKt: typeof a.gs === 'number' ? Math.round(a.gs) : null,
+        milFlag: Boolean(a.dbFlags && (Number(a.dbFlags) & 1)),
+      }));
+
+      const haversineKmSrv = (la1, lo1, la2, lo2) => {
+        const R = 6371;
+        const dLa = ((la2 - la1) * Math.PI) / 180;
+        const dLo = ((lo2 - lo1) * Math.PI) / 180;
+        const a = Math.sin(dLa / 2) ** 2 + Math.cos((la1 * Math.PI) / 180) * Math.cos((la2 * Math.PI) / 180) * Math.sin(dLo / 2) ** 2;
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      };
+
+      const pois = (ovJ?.elements || []).slice(0, 16).map((el) => {
+        const tags = el.tags || {};
+        const kind = tags.amenity || tags.power || tags.aeroway || 'facility';
+        return {
+          name: tags.name || `${kind.toUpperCase()} Node`,
+          kind,
+          distKm: Number(haversineKmSrv(lat, lon, el.lat, el.lon).toFixed(2)),
+        };
+      }).sort((a, b) => a.distKm - b.distKm);
+
+      return sendJson(res, 200, {
+        source: 'Open-Meteo Nowcast + adsb.fi + OSM Overpass + Nominatim Reverse + Wikipedia Geo',
+        coords: { lat, lon },
+        reverseAddress: revJ?.display_name || null,
+        addressParts: revJ?.address || null,
+        weatherNowcast: {
+          tempC: curW.temperature_2m ?? null,
+          humidityPct: curW.relative_humidity_2m ?? null,
+          precipMm: curW.precipitation ?? null,
+          cloudPct: curW.cloud_cover ?? null,
+          visibilityKm: typeof curW.visibility === 'number' ? Number((curW.visibility / 1000).toFixed(1)) : null,
+          windKmh: curW.wind_speed_10m ?? null,
+          gustsKmh: curW.wind_gusts_10m ?? null,
+          precipProbPct: wxJ?.hourly?.precipitation_probability?.[0] ?? null,
+        },
+        overheadAircraft: aircraft,
+        nearbyInfrastructure: pois,
+        wikiLandmarks: (wikiJ?.query?.geosearch || []).map((w) => ({
+          title: w.title,
+          distM: Math.round(w.dist || 0),
+          url: `https://en.wikipedia.org/?curid=${w.pageid}`,
+        })),
+      }, 60);
     }
 
     return sendJson(res, 400, { error: `Unknown intel type: ${type}` }, 0);
@@ -2523,6 +2668,8 @@ export async function handleV1Api(req, res) {
     goes_xray: 'goes_xray',
     chokepoint_physics: 'chokepoint_physics',
     quant_terminal: 'quant_terminal',
+    quant_tick: 'quant_tick',
+    tactical_recon: 'tactical_recon',
   }[route];
 
   if (mappedType) {

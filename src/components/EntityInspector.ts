@@ -1,6 +1,7 @@
 import { renderLatticeAiRichHtml } from '../core/aiFormatter';
 import { escapeHtml, formatTabularNum } from '../core/format';
 import { haversineKm, type DecodedCountry } from '../core/geo';
+import type { TacticalReconPayload } from '../data/gateway';
 import { getCountryLiveVideoCoverage, NO_LIVE_VIDEO_MESSAGE, type LiveVideoSource } from '../core/liveVideo';
 import type { NormalizedAirTrack } from '../core/mobility';
 import type { PropagatedSatellite } from '../core/orbital';
@@ -52,6 +53,7 @@ export interface LiveLocationTelemetry {
     loading: boolean;
     result?: LiveVideoIntelligenceResult;
   };
+  tacticalRecon?: TacticalReconPayload | null;
 }
 
 export function renderLiveVideoIntelBody(
@@ -458,7 +460,7 @@ export function renderEntityInspectorTab(
   }
 
   const wrapWithRecon = (coreHtml: string, includeEarthRecon = true): { html: string; jumpTargets: Map<string, RelatedJumpTarget>; briefMarkdown: string } => ({
-    html: `${coreHtml}${includeEarthRecon ? renderLiveSpatialReconSection(ctx.liveTelemetry) : ''}`,
+    html: `${coreHtml}${includeEarthRecon ? renderLiveSpatialReconSection(ctx.liveTelemetry, origin) : ''}`,
     jumpTargets,
     briefMarkdown,
   });
@@ -579,12 +581,17 @@ export function renderEntityInspectorTab(
                     ${!auth ? 'Display Only' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame'}
                   </button>
                 </div>
+                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;">
+                  <button type="button" class="util-btn" data-vintel-preset="Assess perimeter security, suspicious activity, crowd congregation, and emergency access." ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:22px;padding:0 7px;font-size:10px;border-color:var(--neon-pink);color:var(--neon-pink);">Police Scan</button>
+                  <button type="button" class="util-btn" data-vintel-preset="Evaluate precipitation, road surface wetness, fog/visibility range, and wind indicators." ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:22px;padding:0 7px;font-size:10px;border-color:var(--neon-yellow);color:var(--neon-yellow);">Weather Check</button>
+                  <button type="button" class="util-btn" data-vintel-preset="Classify vehicle density, lane congestion severity, heavy transport presence, and bottleneck risk." ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:22px;padding:0 7px;font-size:10px;border-color:var(--neon-green);color:var(--neon-green);">Traffic Flow</button>
+                </div>
                 <div class="hls-qa-row">
                   <input
                     type="text"
                     id="hlsQaInput"
                     class="hls-qa-input"
-                    placeholder="${auth ? 'Optional mission focus (e.g. congestion, weather)...' : 'Frame ops blocked on display-only broadcast'}"
+                    placeholder="${auth ? 'Optional tactical focus parameter...' : 'Frame ops blocked on display-only broadcast'}"
                     ${!auth ? 'disabled' : ''}
                   />
                   <button type="button" class="util-btn" id="btnAskLiveFeed" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:26px;padding:0 9px;font-size:11px;border-color:var(--neon-yellow);color:var(--neon-yellow);">Run Audit</button>
@@ -811,13 +818,92 @@ export function renderEntityInspectorTab(
     `);
 }
 
-export function renderLiveSpatialReconSection(live: EntityContextData['liveTelemetry']): string {
+export function renderLiveSpatialReconSection(
+  live: EntityContextData['liveTelemetry'],
+  coords?: { lat: number; lon: number; label?: string },
+): string {
   const flights = live?.localFlights || [];
   const stac = live?.stacScenes || [];
   const overpasses = live?.overpasses || [];
+  const tr = live?.tacticalRecon;
+  const lat = tr?.coords?.lat ?? coords?.lat;
+  const lon = tr?.coords?.lon ?? coords?.lon;
 
   return `
     <div id="inspectorReconSlot">
+    ${
+      tr
+        ? `<div class="flat-section" style="border-left:2px solid var(--neon-green);padding-left:10px;">
+            <div class="flat-label" style="color:var(--neon-green);">Multi-Agency Tactical Registry &amp; Reverse Intel</div>
+            ${
+              tr.reverseAddress
+                ? `<div style="font-size:11px;color:var(--text-primary);margin-bottom:6px;line-height:1.35;"><strong>Address:</strong> ${escapeHtml(tr.reverseAddress)}</div>`
+                : ''
+            }
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:10.5px;margin-bottom:6px;" class="tabular">
+              <div style="background:var(--surface-panel);padding:5px 7px;border-radius:4px;">
+                <span style="color:var(--neon-yellow);">METEO:</span> ${tr.weatherNowcast.tempC ?? '--'}°C · Vis ${tr.weatherNowcast.visibilityKm ?? '--'}km · Gust ${tr.weatherNowcast.gustsKmh ?? '--'}km/h
+              </div>
+              <div style="background:var(--surface-panel);padding:5px 7px;border-radius:4px;">
+                <span style="color:var(--neon-pink);">PRECIP:</span> ${tr.weatherNowcast.precipMm ?? 0}mm (${tr.weatherNowcast.precipProbPct ?? '--'}%) · Cloud ${tr.weatherNowcast.cloudPct ?? '--'}%
+              </div>
+            </div>
+            ${
+              tr.nearbyInfrastructure.length
+                ? `<div style="margin-bottom:6px;">
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;margin-bottom:3px;">Emergency / Police / Power / Air (&le;12km OSM)</div>
+                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                      ${tr.nearbyInfrastructure
+                        .slice(0, 6)
+                        .map(
+                          (p) =>
+                            `<span class="epistemic-pill tabular" style="font-size:10px;border-color:${p.kind === 'police' || p.kind === 'hospital' ? 'var(--neon-pink)' : 'var(--border-subtle)'};">${escapeHtml(p.kind.toUpperCase())}: ${escapeHtml(p.name.slice(0, 18))} (${p.distKm}km)</span>`,
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                : ''
+            }
+            ${
+              tr.overheadAircraft.length
+                ? `<div style="margin-bottom:6px;">
+                    <div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;margin-bottom:3px;">Overhead Airspace 45nm (${tr.overheadAircraft.length})</div>
+                    ${tr.overheadAircraft
+                      .slice(0, 3)
+                      .map(
+                        (a) =>
+                          `<div style="display:flex;justify-content:space-between;font-size:10.5px;padding:2px 0;" class="tabular">
+                            <span><strong>${escapeHtml(a.flight)}</strong> ${escapeHtml(a.typeCode)} ${a.milFlag ? '<span style="color:var(--neon-red);">[MIL]</span>' : ''}</span>
+                            <span style="color:var(--text-muted);">${a.altFt ? `${a.altFt}ft` : 'GND'} · ${a.gsKt ?? '--'}kt</span>
+                          </div>`,
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              tr.wikiLandmarks.length
+                ? `<div style="margin-bottom:6px;font-size:10.5px;">
+                    <span style="color:var(--text-muted);">Wiki Reverse:</span>
+                    ${tr.wikiLandmarks
+                      .slice(0, 2)
+                      .map((w) => `<a href="${escapeHtml(w.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--neon-yellow);margin-right:8px;">${escapeHtml(w.title)} (${w.distM}m)</a>`)
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              Number.isFinite(lat) && Number.isFinite(lon)
+                ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <a class="util-btn" style="height:22px;font-size:10px;padding:0 7px;text-decoration:none;display:inline-flex;align-items:center;" href="https://www.google.com/maps/@?api=1&amp;map_action=pano&amp;viewpoint=${lat},${lon}" target="_blank" rel="noopener noreferrer">Street View</a>
+                    <a class="util-btn" style="height:22px;font-size:10px;padding:0 7px;text-decoration:none;display:inline-flex;align-items:center;" href="https://globe.adsbexchange.com/?lat=${lat}&amp;lon=${lon}&amp;zoom=10" target="_blank" rel="noopener noreferrer">ADS-B Exchange</a>
+                    <a class="util-btn" style="height:22px;font-size:10px;padding:0 7px;text-decoration:none;display:inline-flex;align-items:center;" href="https://duckduckgo.com/?q=${encodeURIComponent(`${lat?.toFixed(4)} ${lon?.toFixed(4)} ${tr.addressParts?.city || coords?.label || ''}`)}" target="_blank" rel="noopener noreferrer">Web OSINT Search</a>
+                  </div>`
+                : ''
+            }
+          </div>`
+        : ''
+    }
     <div class="flat-section">
       <div class="flat-label">Live environment &amp; orbital windows</div>
       <table class="kv-table">

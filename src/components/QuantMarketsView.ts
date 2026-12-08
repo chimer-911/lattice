@@ -5,10 +5,10 @@ import {
   computeQuantRiskMetrics,
   fitRidgeMlForecaster,
   runGbmMonteCarlo,
-  runKalmanFilter,
 } from '../core/quantEngine';
-import { fetchQuantTerminalData, type QuantAssetSeries, type QuantTerminalPayload } from '../data/gateway';
+import { fetchQuantTerminalData, fetchQuantTick, type QuantAssetSeries, type QuantTerminalPayload } from '../data/gateway';
 import { queryLatticeAiBrief } from '../services/aiClientService';
+import { TradingChartCanvas } from './TradingChartCanvas';
 
 export interface QuantMarketsGeoContext {
   eventsCount: number;
@@ -20,19 +20,36 @@ export class QuantMarketsWorkspace {
   private payload: QuantTerminalPayload | null = null;
   private selectedSym = 'NVDA';
   private customSym = '';
+  private timeframe: '5m' | '15m' | '1h' | '1D' = '1D';
+  private showEma = true;
+  private showKalman = true;
+  private showGbmCone = true;
+  private liveStreamOn = true;
+  private liveTickPrice: number | null = null;
   private loading = false;
   private aiBusy = false;
   private aiProvider = '';
   private aiThesis = '';
   private loadedOnce = false;
   private inflight: Promise<void> | null = null;
+  private chartCtrl: TradingChartCanvas | null = null;
+  private tickTimer: number | null = null;
+
+  stopLiveStream(): void {
+    if (this.tickTimer !== null) {
+      window.clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+    this.chartCtrl?.destroy();
+    this.chartCtrl = null;
+  }
 
   async loadData(force = false, onUpdate?: () => void, customSymbol = ''): Promise<void> {
     if (this.inflight && !force && !customSymbol) return this.inflight;
     if (this.loadedOnce && !force && !customSymbol) return;
     this.loadedOnce = true;
     this.loading = true;
-    this.inflight = fetchQuantTerminalData(customSymbol)
+    this.inflight = fetchQuantTerminalData(customSymbol, this.timeframe)
       .then((data) => {
         if (data?.assets?.length) {
           this.payload = data;
@@ -41,6 +58,7 @@ export class QuantMarketsWorkspace {
           } else if (!data.assets.some((a) => a.sym === this.selectedSym)) {
             this.selectedSym = data.assets[0].sym;
           }
+          this.liveTickPrice = null;
         }
       })
       .catch(() => {})
@@ -52,129 +70,44 @@ export class QuantMarketsWorkspace {
     return this.inflight;
   }
 
-  private renderPriceKalmanMonteCarloSvg(asset: QuantAssetSeries): string {
-    const closes = asset.closes.slice(-60);
-    if (closes.length < 10) return '<div style="padding:24px;color:var(--text-muted);">Insufficient price points for model rendering.</div>';
-
-    const kalman = runKalmanFilter(closes);
-    const mc = runGbmMonteCarlo(closes, 21, 400);
-    const ml = fitRidgeMlForecaster(closes);
-
-    const allVals = [...closes, ...mc.p10, ...mc.p90, ml.projectedPrice14d];
-    const minV = Math.min(...allVals) * 0.985;
-    const maxV = Math.max(...allVals) * 1.015;
-    const span = Math.max(1e-4, maxV - minV);
-
-    const W = 760;
-    const H = 250;
-    const padL = 56;
-    const padR = 16;
-    const padT = 18;
-    const padB = 28;
-    const plotW = W - padL - padR;
-    const plotH = H - padT - padB;
-    const totalPts = closes.length + mc.horizonDays;
-
-    const toX = (idx: number) => padL + (idx / Math.max(1, totalPts - 1)) * plotW;
-    const toY = (val: number) => padT + (1 - (val - minV) / span) * plotH;
-
-    const histPts = closes.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
-    const kalPts = kalman.map((v, i) => `${toX(i).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
-
-    const baseIdx = closes.length - 1;
-    const upper90 = mc.p90.map((v, k) => `${toX(baseIdx + k).toFixed(1)},${toY(v).toFixed(1)}`);
-    const lower10 = [...mc.p10].reverse().map((v, k) => `${toX(baseIdx + mc.horizonDays - k).toFixed(1)},${toY(v).toFixed(1)}`);
-    const cone9010Poly = [...upper90, ...lower10].join(' ');
-
-    const upper75 = mc.p75.map((v, k) => `${toX(baseIdx + k).toFixed(1)},${toY(v).toFixed(1)}`);
-    const lower25 = [...mc.p25].reverse().map((v, k) => `${toX(baseIdx + mc.horizonDays - k).toFixed(1)},${toY(v).toFixed(1)}`);
-    const cone7525Poly = [...upper75, ...lower25].join(' ');
-
-    const p50Pts = mc.p50.map((v, k) => `${toX(baseIdx + k).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
-
-    const ml5X = toX(Math.min(totalPts - 1, baseIdx + 5));
-    const ml5Y = toY(ml.projectedPrice5d);
-    const ml14X = toX(Math.min(totalPts - 1, baseIdx + 14));
-    const ml14Y = toY(ml.projectedPrice14d);
-    const spotX = toX(baseIdx);
-    const spotY = toY(closes[baseIdx]);
-
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minV + span * t);
-
-    return `
-      <svg viewBox="0 0 ${W} ${H}" width="100%" height="245" role="img" aria-label="Price, Kalman Filter and 21-Day Monte Carlo Projection Fan" style="background:var(--surface-canvas);border:1px solid var(--border-subtle);border-radius:6px;">
-        ${yTicks
-          .map((val) => {
-            const yy = toY(val).toFixed(1);
-            return `
-              <line x1="${padL}" y1="${yy}" x2="${W - padR}" y2="${yy}" stroke="rgba(226,214,244,0.08)" stroke-dasharray="3,3" />
-              <text x="${padL - 6}" y="${Number(yy) + 3}" text-anchor="end" fill="#8b829c" font-size="9.5" font-family="var(--font-mono)">${val >= 1000 ? Math.round(val).toLocaleString() : val.toFixed(2)}</text>
-            `;
-          })
-          .join('')}
-        <line x1="${spotX.toFixed(1)}" y1="${padT}" x2="${spotX.toFixed(1)}" y2="${H - padB}" stroke="rgba(250,204,21,0.35)" stroke-dasharray="4,3" />
-        <polygon points="${cone9010Poly}" fill="rgba(168, 85, 247, 0.18)" />
-        <polygon points="${cone7525Poly}" fill="rgba(34, 229, 139, 0.20)" />
-        <polyline fill="none" stroke="#ff4fa3" stroke-width="2" points="${histPts}" />
-        <polyline fill="none" stroke="#facc15" stroke-width="1.6" stroke-dasharray="5,3" points="${kalPts}" />
-        <polyline fill="none" stroke="#22e58b" stroke-width="2" points="${p50Pts}" />
-        <polyline fill="none" stroke="#fb923c" stroke-width="1.8" stroke-dasharray="2,2" points="${spotX.toFixed(1)},${spotY.toFixed(1)} ${ml5X.toFixed(1)},${ml5Y.toFixed(1)} ${ml14X.toFixed(1)},${ml14Y.toFixed(1)}" />
-        <circle cx="${spotX.toFixed(1)}" cy="${spotY.toFixed(1)}" r="4" fill="#ff4fa3" stroke="#fff" stroke-width="1.2" />
-        <circle cx="${ml5X.toFixed(1)}" cy="${ml5Y.toFixed(1)}" r="4" fill="#fb923c" stroke="#fff" stroke-width="1" />
-        <circle cx="${ml14X.toFixed(1)}" cy="${ml14Y.toFixed(1)}" r="4.2" fill="#22e58b" stroke="#fff" stroke-width="1" />
-        <text x="${padL + 6}" y="${H - 9}" fill="#8b829c" font-size="9.5" font-family="var(--font-mono)">Trailing ${closes.length} Sessions (${escapeHtml(asset.dates[Math.max(0, asset.dates.length - closes.length)] || '')})</text>
-        <text x="${spotX.toFixed(1)}" y="${padT + 11}" text-anchor="middle" fill="#facc15" font-size="9.5" font-family="var(--font-mono)">SPOT / +21D GBM + RIDGE ML</text>
-      </svg>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;font-size:10.5px;color:var(--text-secondary);margin-top:6px;" class="tabular">
-        <span><strong style="color:#ff4fa3;">━</strong> Spot Close</span>
-        <span><strong style="color:#facc15;">┅</strong> Kalman State</span>
-        <span><strong style="color:#22e58b;">━</strong> GBM Median (P50)</span>
-        <span><strong style="color:#a855f7;">■</strong> 80% Fan (P10–P90)</span>
-        <span><strong style="color:#fb923c;">●</strong> Ridge ML 5D/14D Target</span>
-      </div>
-    `;
-  }
-
   private renderEfficiencyFrontierSvg(assets: QuantAssetSeries[]): string {
     const pts = assets
-      .filter((a) => a.closes.length >= 15)
+      .filter((a) => a.closes.length >= 8)
       .map((a) => {
         const m = computeQuantRiskMetrics(a.closes);
-        return { sym: a.sym, sector: a.sector, ret: m.annualizedReturnPct, vol: m.annualizedVolPct, sharpe: m.sharpeRatio };
+        return { sym: a.sym, ret: m.annualizedReturnPct, vol: m.annualizedVolPct };
       });
     if (!pts.length) return '';
 
     const W = 520;
-    const H = 225;
+    const H = 220;
     const padL = 46;
     const padR = 16;
     const padT = 18;
     const padB = 28;
-    const minVol = 0;
     const maxVol = Math.max(40, Math.ceil(Math.max(...pts.map((p) => p.vol)) / 10) * 10);
     const minRet = Math.min(-40, Math.floor(Math.min(...pts.map((p) => p.ret)) / 20) * 20);
     const maxRet = Math.max(60, Math.ceil(Math.max(...pts.map((p) => p.ret)) / 20) * 20);
 
-    const toX = (v: number) => padL + ((v - minVol) / Math.max(1, maxVol - minVol)) * (W - padL - padR);
+    const toX = (v: number) => padL + (v / Math.max(1, maxVol)) * (W - padL - padR);
     const toY = (r: number) => padT + (1 - (r - minRet) / Math.max(1, maxRet - minRet)) * (H - padT - padB);
     const zeroY = toY(0).toFixed(1);
-    const palette = ['#ff4fa3', '#22e58b', '#facc15', '#a855f7', '#fb923c', '#f43f5e'];
 
     return `
-      <svg viewBox="0 0 ${W} ${H}" width="100%" height="220" role="img" aria-label="Risk-Return Efficiency Frontier" style="background:var(--surface-canvas);border:1px solid var(--border-subtle);border-radius:6px;">
-        <line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="rgba(226,214,244,0.22)" stroke-dasharray="3,3" />
-        <text x="${padL - 5}" y="${Number(zeroY) + 3}" text-anchor="end" fill="#cbbfe0" font-size="9" font-family="var(--font-mono)">0%</text>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="215" role="img" aria-label="Risk-Return Efficiency Frontier" style="background:#05070a;border:1px solid rgba(34,229,139,0.22);border-radius:6px;">
+        <line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="rgba(34,229,139,0.2)" stroke-dasharray="3,3" />
+        <text x="${padL - 5}" y="${Number(zeroY) + 3}" text-anchor="end" fill="#8ea89a" font-size="9" font-family="var(--font-mono)">0%</text>
         <text x="${padL - 5}" y="${padT + 8}" text-anchor="end" fill="#22e58b" font-size="9" font-family="var(--font-mono)">+${Math.round(maxRet)}%</text>
         <text x="${padL - 5}" y="${H - padB}" text-anchor="end" fill="#f43f5e" font-size="9" font-family="var(--font-mono)">${Math.round(minRet)}%</text>
-        <text x="${W - padR}" y="${H - 8}" text-anchor="end" fill="#8b829c" font-size="9" font-family="var(--font-mono)">Realized Ann. Volatility (σ %) →</text>
+        <text x="${W - padR}" y="${H - 8}" text-anchor="end" fill="#6c8778" font-size="9" font-family="var(--font-mono)">Volatility (σ %) →</text>
         ${pts
-          .map((p, idx) => {
+          .map((p) => {
             const cx = toX(p.vol);
             const cy = toY(p.ret);
-            const col = palette[idx % palette.length];
             const active = p.sym === this.selectedSym;
+            const col = p.ret >= 0 ? '#22e58b' : '#f43f5e';
             return `
-              <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 7 : 5}" fill="${col}" stroke="${active ? '#ffffff' : '#0b0d13'}" stroke-width="${active ? 2 : 1}" />
+              <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 7 : 4.8}" fill="${col}" stroke="${active ? '#ffffff' : '#05070a'}" stroke-width="${active ? 2 : 1}" />
               <text x="${(cx + 7).toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="${active ? '#ffffff' : col}" font-size="${active ? 10 : 9}" font-weight="${active ? 700 : 500}" font-family="var(--font-mono)">${escapeHtml(p.sym)}</text>
             `;
           })
@@ -189,21 +122,21 @@ export class QuantMarketsWorkspace {
     if (sub.length < 3) return '<div style="font-size:11.5px;color:var(--text-muted);">Correlation matrix requires >= 3 active series.</div>';
 
     const cellBg = (rho: number) => {
-      if (rho >= 0.99) return 'rgba(168, 85, 247, 0.25)';
-      if (rho >= 0.45) return 'rgba(34, 229, 139, 0.26)';
-      if (rho >= 0.1) return 'rgba(34, 229, 139, 0.10)';
+      if (rho >= 0.99) return 'rgba(34, 229, 139, 0.28)';
+      if (rho >= 0.45) return 'rgba(34, 229, 139, 0.20)';
+      if (rho >= 0.1) return 'rgba(34, 229, 139, 0.08)';
       if (rho <= -0.35) return 'rgba(244, 63, 94, 0.28)';
-      if (rho < -0.05) return 'rgba(251, 146, 60, 0.14)';
-      return 'var(--surface-panel)';
+      if (rho < -0.05) return 'rgba(244, 63, 94, 0.14)';
+      return '#080c10';
     };
 
     return `
-      <div class="env-table-box">
+      <div class="env-table-box" style="background:#05070a;border-color:rgba(34,229,139,0.22);">
         <table class="env-table tabular" style="text-align:center;">
           <thead>
             <tr>
-              <th style="text-align:left;">Asset ρ</th>
-              ${sub.map((a) => `<th style="text-align:center;">${escapeHtml(a.sym)}</th>`).join('')}
+              <th style="text-align:left;background:#090d11;color:#22e58b;">Corr Matrix</th>
+              ${sub.map((a) => `<th style="text-align:center;background:#090d11;">${escapeHtml(a.sym)}</th>`).join('')}
             </tr>
           </thead>
           <tbody>
@@ -215,7 +148,7 @@ export class QuantMarketsWorkspace {
                     ${sub
                       .map((col) => {
                         const r = row.sym === col.sym ? 1 : computePearsonCorrelation(row.closes, col.closes);
-                        return `<td style="background:${cellBg(r)};color:${r >= 0.4 ? 'var(--neon-green)' : r <= -0.25 ? 'var(--neon-red)' : 'var(--text-primary)'};">${r.toFixed(2)}</td>`;
+                        return `<td style="background:${cellBg(r)};color:${r >= 0.4 ? '#22e58b' : r <= -0.25 ? '#f43f5e' : '#dbe7df'};">${r.toFixed(2)}</td>`;
                       })
                       .join('')}
                   </tr>`,
@@ -228,30 +161,33 @@ export class QuantMarketsWorkspace {
   }
 
   renderInto(container: HTMLElement, geoCtx: QuantMarketsGeoContext): void {
+    this.stopLiveStream();
     const p = this.payload;
     const assets = p?.assets || [];
     const active = assets.find((a) => a.sym === this.selectedSym) || assets[0] || null;
     const risk = active ? computeQuantRiskMetrics(active.closes) : null;
     const ml = active ? fitRidgeMlForecaster(active.closes) : null;
-    const mc = active ? runGbmMonteCarlo(active.closes, 21, 400) : null;
-
-    const sigColor =
-      ml?.signal === 'ACCUMULATE' ? 'var(--neon-green)' : ml?.signal === 'HEDGE' ? 'var(--neon-red)' : 'var(--neon-yellow)';
+    const mc = active ? runGbmMonteCarlo(active.closes, 21, 360) : null;
+    const dispPrice = this.liveTickPrice ?? risk?.latestPrice ?? 0;
+    const sigColor = ml?.signal === 'ACCUMULATE' ? '#22e58b' : ml?.signal === 'HEDGE' ? '#f43f5e' : '#facc15';
 
     container.innerHTML = `
-      <div class="env-workbench">
+      <div class="env-workbench markets-terminal-scope">
         <div class="env-header-row">
           <div>
-            <h2>Geo-Quant Alpha Desk · ML &amp; Stochastic Market Projections</h2>
-            <p class="env-subtitle">Fuses live Yahoo 3M OHLCV, Kraken L2 Orderbook, FRED Yield Curve &amp; Geo-OSINT risk into Kalman State Filters, Ridge L2 ML &amp; 400-path Monte Carlo cones.</p>
+            <h2>Markets Terminal · Real-Time OHLCV, Orderbook &amp; ML Forecasting</h2>
+            <p class="env-subtitle">Live candlestick trading terminal combining Yahoo Finance intraday/daily feeds, Kraken L2 depth, Kalman state filters, Ridge regression &amp; GBM probability cones.</p>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="util-btn active" id="btnQuantRefresh">${this.loading ? 'Syncing Markets...' : 'Refresh Live Feeds'}</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="util-btn ${this.liveStreamOn ? 'active' : ''}" id="btnToggleTickStream" style="border-color:${this.liveStreamOn ? '#22e58b' : 'var(--border-subtle)'};color:${this.liveStreamOn ? '#22e58b' : 'var(--text-muted)'};">
+              ${this.liveStreamOn ? '● Live Stream ON' : 'Stream Paused'}
+            </button>
+            <button type="button" class="util-btn active" id="btnQuantRefresh" style="border-color:#22e58b;color:#22e58b;">${this.loading ? 'Syncing...' : 'Sync Feed'}</button>
           </div>
         </div>
 
-        <!-- Ticker Switcher & Custom Lookup -->
-        <div class="env-toolbar" style="justify-content:space-between;border-top:2px solid var(--neon-green);">
+        <!-- Watchlist Bar & Custom Ticker -->
+        <div class="env-toolbar" style="justify-content:space-between;background:#070a0e;border:1px solid rgba(34,229,139,0.28);border-top:2px solid #22e58b;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;flex:1 1 320px;">
             ${assets
               .map((a) => {
@@ -261,84 +197,89 @@ export class QuantMarketsWorkspace {
                     type="button"
                     class="util-btn ${isSel ? 'active' : ''}"
                     data-quant-sym="${escapeHtml(a.sym)}"
-                    style="font-size:11.5px;${isSel ? 'border-color:var(--neon-pink);color:var(--neon-pink);' : ''}"
-                  >${escapeHtml(a.sym)} <span style="opacity:0.75;font-size:10px;">${escapeHtml(a.sector.split(' ')[0])}</span></button>`;
+                    style="font-size:11.5px;${isSel ? 'border-color:#22e58b;background:rgba(34,229,139,0.14);color:#22e58b;' : 'background:#0c1117;'}"
+                  >${escapeHtml(a.sym)}</button>`;
               })
               .join('')}
           </div>
           <form id="quantCustomForm" style="display:flex;gap:6px;">
-            <input id="quantCustomSymInp" class="sources-input" style="width:125px;height:30px;text-transform:uppercase;" value="${escapeHtml(this.customSym)}" placeholder="Ticker (e.g. TSLA)" />
-            <button type="submit" class="util-btn" style="height:30px;border-color:var(--neon-yellow);color:var(--neon-yellow);">Load Model</button>
+            <input id="quantCustomSymInp" class="sources-input" style="width:120px;height:30px;text-transform:uppercase;background:#05070a;border-color:rgba(34,229,139,0.3);" value="${escapeHtml(this.customSym)}" placeholder="Symbol (TSLA)" />
+            <button type="submit" class="util-btn" style="height:30px;border-color:#22e58b;color:#22e58b;">Load</button>
           </form>
         </div>
 
         ${
           active && risk && ml && mc
             ? `
-            <!-- Primary Quant Hero Card: Kalman + Ridge ML + 21D Monte Carlo Cone -->
-            <div class="intel-deck-card accent-pink">
+            <!-- Main Neon Green + Obsidian Black Trading Canvas Panel -->
+            <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.32);">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                 <div>
-                  <span class="flat-label" style="color:var(--neon-pink);margin:0;">${escapeHtml(active.sym)} · ${escapeHtml(active.name)} (${escapeHtml(active.provider)})</span>
-                  <div class="tabular" style="font-size:20px;font-weight:700;margin-top:2px;">
-                    ${risk.latestPrice >= 100 ? risk.latestPrice.toLocaleString() : risk.latestPrice.toFixed(3)}
-                    <span style="font-size:13px;color:${risk.pctChange1d >= 0 ? 'var(--neon-green)' : 'var(--neon-red)'};margin-left:6px;">${risk.pctChange1d >= 0 ? '+' : ''}${risk.pctChange1d}% (1D)</span>
-                    <span style="font-size:12px;color:var(--text-muted);margin-left:6px;">30D: ${risk.pctChange30d >= 0 ? '+' : ''}${risk.pctChange30d}%</span>
+                  <span class="flat-label" style="color:#22e58b;margin:0;">${escapeHtml(active.sym)} · ${escapeHtml(active.name)} · ${escapeHtml(active.provider)}</span>
+                  <div class="tabular" style="font-size:21px;font-weight:700;margin-top:2px;color:#edf7f0;">
+                    <span id="marketsLivePriceVal">${dispPrice >= 100 ? dispPrice.toLocaleString() : dispPrice.toFixed(3)}</span>
+                    <span style="font-size:13px;color:${risk.pctChange1d >= 0 ? '#22e58b' : '#f43f5e'};margin-left:6px;">${risk.pctChange1d >= 0 ? '+' : ''}${risk.pctChange1d}%</span>
+                    <span style="font-size:11.5px;color:#7a9385;margin-left:8px;">30D: ${risk.pctChange30d >= 0 ? '+' : ''}${risk.pctChange30d}%</span>
                   </div>
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                  <span class="epistemic-pill tabular" style="color:${sigColor};border-color:${sigColor};">ML SIGNAL: ${ml.signal} (${ml.confidenceScore}% conf)</span>
-                  <span class="epistemic-pill tabular" style="color:var(--neon-yellow);border-color:var(--neon-yellow);">5D RIDGE: ${ml.predicted5dReturnPct >= 0 ? '+' : ''}${ml.predicted5dReturnPct}%</span>
-                  <button type="button" class="util-btn active" id="btnRunQuantAiThesis" style="height:26px;font-size:11px;border-color:var(--neon-green);color:var(--neon-green);">${this.aiBusy ? 'Solving Alpha...' : 'Synthesize Alpha Thesis'}</button>
+                  <div class="range-seg" role="group" aria-label="Chart Timeframe" style="background:#05070a;border-color:rgba(34,229,139,0.3);">
+                    ${(['5m', '15m', '1h', '1D'] as const)
+                      .map(
+                        (tf) =>
+                          `<button type="button" class="range-btn ${this.timeframe === tf ? 'active' : ''}" data-mkt-tf="${tf}" style="${this.timeframe === tf ? 'color:#22e58b;background:rgba(34,229,139,0.16);' : ''}">${tf}</button>`,
+                      )
+                      .join('')}
+                  </div>
+                  <button type="button" class="util-btn ${this.showEma ? 'active' : ''}" id="btnTogEma" style="height:26px;font-size:11px;border-color:${this.showEma ? '#22e58b' : 'var(--border-subtle)'};color:${this.showEma ? '#22e58b' : 'var(--text-muted)'};">EMA 9/21</button>
+                  <button type="button" class="util-btn ${this.showKalman ? 'active' : ''}" id="btnTogKalman" style="height:26px;font-size:11px;">Kalman</button>
+                  <button type="button" class="util-btn ${this.showGbmCone ? 'active' : ''}" id="btnTogGbm" style="height:26px;font-size:11px;">GBM Cone</button>
+                  <button type="button" class="util-btn active" id="btnRunQuantAiThesis" style="height:26px;font-size:11px;border-color:#22e58b;color:#22e58b;">${this.aiBusy ? 'Computing...' : 'Run Strategy Model'}</button>
                 </div>
               </div>
 
-              ${this.renderPriceKalmanMonteCarloSvg(active)}
+              <div id="marketsCrosshairReadout" class="mono-meta tabular" style="font-size:10.5px;color:#93baa3;margin-bottom:5px;min-height:16px;">
+                Hover / scrub across candlesticks to inspect exact OHLCV &amp; projections · Ridge Signal: <strong style="color:${sigColor};">${ml.signal} (${ml.predicted5dReturnPct >= 0 ? '+' : ''}${ml.predicted5dReturnPct}% 5D)</strong>
+              </div>
 
-              <!-- 6-Tile Quant Risk & ML Diagnostics -->
+              <div style="position:relative;width:100%;height:300px;border:1px solid rgba(34,229,139,0.22);border-radius:6px;overflow:hidden;background:#05070a;">
+                <canvas id="latticeTradingCanvas" style="width:100%;height:100%;display:block;cursor:crosshair;"></canvas>
+              </div>
+
+              <!-- 6 Quantitative Model Readout Cells -->
               <div class="cmd-sensor-grid tabular" style="margin-top:10px;">
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">Ridge 5D / 14D Target</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#22e58b;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#22e58b;">Ridge 5D / 14D Target</div>
                   <div class="cmd-sensor-val">${ml.projectedPrice5d} → ${ml.projectedPrice14d}</div>
                 </div>
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">Walk-Fwd Acc / R²</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#22e58b;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#22e58b;">Walk-Fwd Acc / R²</div>
                   <div class="cmd-sensor-val">${ml.walkForwardHitRatePct}% hit · R² ${ml.rSquared}</div>
                 </div>
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">EWMA / Ann Volatility</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#facc15;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#facc15;">EWMA / Ann Volatility</div>
                   <div class="cmd-sensor-val">${risk.ewmaVolPct}% EWMA · ${risk.annualizedVolPct}% σ</div>
                 </div>
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">Sharpe / Sortino / MaxDD</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#a855f7;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#a855f7;">Sharpe / Sortino / MaxDD</div>
                   <div class="cmd-sensor-val">${risk.sharpeRatio} / ${risk.sortinoRatio} · -${risk.maxDrawdownPct}%</div>
                 </div>
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">95% VaR / CVaR (1D)</div>
-                  <div class="cmd-sensor-val" style="color:var(--neon-orange);">-${risk.var95Pct}% / -${risk.cvar95Pct}% tail</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#f43f5e;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#f43f5e;">95% VaR / CVaR (1D)</div>
+                  <div class="cmd-sensor-val">-${risk.var95Pct}% / -${risk.cvar95Pct}% tail</div>
                 </div>
-                <div class="cmd-sensor-cell">
-                  <div class="cmd-sensor-lbl">GBM P50 +21D / Bull Prob</div>
-                  <div class="cmd-sensor-val" style="color:var(--neon-green);">${mc.p50[mc.p50.length - 1]} (${mc.probAboveSpotPct}% ↑)</div>
+                <div class="cmd-sensor-cell" style="border-top-color:#22e58b;background:#090d11;">
+                  <div class="cmd-sensor-lbl" style="color:#22e58b;">GBM P50 +16B / Bull Prob</div>
+                  <div class="cmd-sensor-val">${mc.p50[mc.p50.length - 1]} (${mc.probAboveSpotPct}% ↑)</div>
                 </div>
-              </div>
-
-              <!-- Oscillator & Factor Weight Bar -->
-              <div style="display:flex;gap:10px;flex-wrap:wrap;padding:7px 9px;background:var(--surface-panel);border-radius:4px;font-size:11px;margin-top:6px;" class="tabular">
-                <span><strong>RSI-14:</strong> <span style="color:${risk.rsi14 > 70 ? 'var(--neon-red)' : risk.rsi14 < 30 ? 'var(--neon-green)' : 'var(--neon-yellow)'};">${risk.rsi14}</span></span>
-                <span><strong>Bollinger Z:</strong> ${risk.bollingerZ}σ</span>
-                <span><strong>MACD Hist:</strong> ${risk.macdHist}</span>
-                <span><strong>β Mom5:</strong> ${ml.featureWeights.momentum5}</span>
-                <span><strong>β Mom14:</strong> ${ml.featureWeights.momentum14}</span>
-                <span><strong>β Z-Reversion:</strong> ${ml.featureWeights.zScore}</span>
               </div>
 
               ${
                 this.aiThesis
-                  ? `<div class="ev-card" style="margin-top:10px;border-left:3px solid var(--neon-green);background:var(--surface-panel);">
+                  ? `<div class="ev-card" style="margin-top:10px;border-left:3px solid #22e58b;background:#090d11;">
                       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
-                        <strong class="mono-meta" style="font-size:11px;color:var(--neon-pink);">GEO-QUANT ALPHA STRATEGY · ${escapeHtml(active.sym)}</strong>
-                        <span class="epistemic-pill" style="color:var(--neon-green);border-color:var(--neon-green);">${escapeHtml(this.aiProvider)}</span>
+                        <strong class="mono-meta" style="font-size:11px;color:#22e58b;">QUANT STRATEGY VERDICT · ${escapeHtml(active.sym)}</strong>
+                        <span class="epistemic-pill" style="color:#22e58b;border-color:#22e58b;">${escapeHtml(this.aiProvider)}</span>
                       </div>
                       ${renderLatticeAiRichHtml(this.aiThesis)}
                     </div>`
@@ -346,38 +287,36 @@ export class QuantMarketsWorkspace {
               }
             </div>
 
-            <!-- Row 2: Efficiency Frontier + Cross-Asset Pearson Correlation Matrix -->
+            <!-- Row 2: Efficiency Frontier + Cross-Asset Correlation Matrix -->
             <div class="intel-suite-grid">
-              <div class="intel-deck-card accent-yellow">
-                <div class="flat-label" style="color:var(--neon-yellow);">Multi-Asset Risk-Return Efficiency Frontier (Vol vs Return)</div>
-                <p style="margin:2px 0 8px;font-size:11.5px;color:var(--text-muted);">Compares annualized realized return vs volatility across Equities, Defense Primes, Crude, Gold &amp; Crypto.</p>
+              <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.25);">
+                <div class="flat-label" style="color:#22e58b;">Multi-Asset Risk-Return Efficiency Frontier (Vol vs Return)</div>
                 ${this.renderEfficiencyFrontierSvg(assets)}
               </div>
 
-              <div class="intel-deck-card accent-violet">
-                <div class="flat-label" style="color:var(--neon-violet);">Cross-Asset Log-Return Correlation Matrix (Pearson)</div>
-                <p style="margin:2px 0 8px;font-size:11.5px;color:var(--text-muted);">Identifies regime hedges (negative ρ between Defense/Gold vs S&amp;P 500 or Brent Crude).</p>
+              <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.25);">
+                <div class="flat-label" style="color:#22e58b;">Cross-Asset Log-Return Correlation Matrix</div>
                 ${this.renderCorrelationHeatmap(assets)}
               </div>
             </div>
 
-            <!-- Row 3: Live Kraken L2 Orderbook Imbalance + FRED Yield Curve + Sentiment + Geo-OSINT Alpha -->
+            <!-- Row 3: Live Kraken L2 Orderbook + Macro Regime -->
             <div class="intel-suite-grid">
-              <div class="intel-deck-card accent-green">
+              <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.25);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-                  <span class="flat-label" style="color:var(--neon-green);margin:0;">Kraken XBT/USD Live L2 Orderbook Depth</span>
-                  <span class="epistemic-pill tabular" style="color:${p!.orderbookBtc.imbalance >= 0 ? 'var(--neon-green)' : 'var(--neon-red)'};">Imbalance: ${p!.orderbookBtc.imbalance >= 0 ? '+' : ''}${(p!.orderbookBtc.imbalance * 100).toFixed(1)}%</span>
+                  <span class="flat-label" style="color:#22e58b;margin:0;">Kraken XBT/USD Live L2 Orderbook</span>
+                  <span class="epistemic-pill tabular" id="marketsObImb" style="color:${p!.orderbookBtc.imbalance >= 0 ? '#22e58b' : '#f43f5e'};">Imbalance: ${p!.orderbookBtc.imbalance >= 0 ? '+' : ''}${(p!.orderbookBtc.imbalance * 100).toFixed(1)}%</span>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:11px;" class="tabular">
-                  <div style="background:var(--surface-panel);padding:6px 8px;border-radius:4px;border-left:2px solid var(--neon-green);">
-                    <div style="color:var(--neon-green);font-weight:600;margin-bottom:4px;">Top Bids ($${p!.orderbookBtc.bidNotionalUsd.toLocaleString()})</div>
+                  <div style="background:#05070a;padding:6px 8px;border-radius:4px;border-left:2px solid #22e58b;">
+                    <div style="color:#22e58b;font-weight:600;margin-bottom:4px;">Bids ($${p!.orderbookBtc.bidNotionalUsd.toLocaleString()})</div>
                     ${p!.orderbookBtc.bids
                       .slice(0, 5)
                       .map((b) => `<div style="display:flex;justify-content:space-between;"><span>$${b.price.toLocaleString()}</span><span>${b.vol.toFixed(3)}</span></div>`)
                       .join('')}
                   </div>
-                  <div style="background:var(--surface-panel);padding:6px 8px;border-radius:4px;border-left:2px solid var(--neon-red);">
-                    <div style="color:var(--neon-red);font-weight:600;margin-bottom:4px;">Top Asks ($${p!.orderbookBtc.askNotionalUsd.toLocaleString()})</div>
+                  <div style="background:#05070a;padding:6px 8px;border-radius:4px;border-left:2px solid #f43f5e;">
+                    <div style="color:#f43f5e;font-weight:600;margin-bottom:4px;">Asks ($${p!.orderbookBtc.askNotionalUsd.toLocaleString()})</div>
                     ${p!.orderbookBtc.asks
                       .slice(0, 5)
                       .map((a) => `<div style="display:flex;justify-content:space-between;"><span>$${a.price.toLocaleString()}</span><span>${a.vol.toFixed(3)}</span></div>`)
@@ -386,29 +325,29 @@ export class QuantMarketsWorkspace {
                 </div>
               </div>
 
-              <div class="intel-deck-card accent-orange">
-                <div class="flat-label" style="color:var(--neon-orange);">Macro Regime, Yield Curve &amp; Geo-OSINT Alpha Signals</div>
+              <div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;border-color:rgba(34,229,139,0.25);">
+                <div class="flat-label" style="color:#22e58b;">FRED Macro Spreads, Sentiment &amp; Geo-Risk Backdrop</div>
                 <div class="cmd-sensor-grid tabular" style="margin:6px 0 8px;">
-                  <div class="cmd-sensor-cell">
-                    <div class="cmd-sensor-lbl">FRED 10Y Treasury</div>
+                  <div class="cmd-sensor-cell" style="border-top-color:#22e58b;background:#090d11;">
+                    <div class="cmd-sensor-lbl" style="color:#22e58b;">10Y Treasury</div>
                     <div class="cmd-sensor-val">${p?.yieldCurve.dgs10 ? `${p.yieldCurve.dgs10.value}%` : 'N/A'}</div>
                   </div>
-                  <div class="cmd-sensor-cell">
-                    <div class="cmd-sensor-lbl">10Y–2Y Spread</div>
-                    <div class="cmd-sensor-val" style="color:${(p?.yieldCurve.t10y2y?.value ?? 0) < 0 ? 'var(--neon-red)' : 'var(--neon-green)'};">${p?.yieldCurve.t10y2y ? `${p.yieldCurve.t10y2y.value}%` : 'N/A'}</div>
+                  <div class="cmd-sensor-cell" style="border-top-color:#facc15;background:#090d11;">
+                    <div class="cmd-sensor-lbl" style="color:#facc15;">10Y–2Y Spread</div>
+                    <div class="cmd-sensor-val" style="color:${(p?.yieldCurve.t10y2y?.value ?? 0) < 0 ? '#f43f5e' : '#22e58b'};">${p?.yieldCurve.t10y2y ? `${p.yieldCurve.t10y2y.value}%` : 'N/A'}</div>
                   </div>
-                  <div class="cmd-sensor-cell">
-                    <div class="cmd-sensor-lbl">Fear &amp; Greed</div>
-                    <div class="cmd-sensor-val" style="color:${(p?.sentiment?.value ?? 50) <= 25 ? 'var(--neon-red)' : 'var(--neon-yellow)'};">${p?.sentiment ? `${p.sentiment.value}/100 (${p.sentiment.label})` : 'N/A'}</div>
+                  <div class="cmd-sensor-cell" style="border-top-color:#f43f5e;background:#090d11;">
+                    <div class="cmd-sensor-lbl" style="color:#f43f5e;">Fear &amp; Greed</div>
+                    <div class="cmd-sensor-val">${p?.sentiment ? `${p.sentiment.value}/100 (${p.sentiment.label})` : 'N/A'}</div>
                   </div>
                 </div>
-                <div style="font-size:11.5px;color:var(--text-secondary);background:var(--surface-panel);padding:7px 9px;border-radius:4px;" class="tabular">
-                  <strong>Geo-OSINT Alpha Overlay:</strong> ${geoCtx.eventsCount} global events (${geoCtx.highSeverityCount} high-sev) · FX USD/JPY: ${p?.fxRates?.JPY ?? '--'} · USD/EUR: ${p?.fxRates?.EUR ?? '--'} · USD/INR: ${p?.fxRates?.INR ?? '--'}
+                <div style="font-size:11.5px;color:#b2ccb9;background:#05070a;padding:7px 9px;border-radius:4px;" class="tabular">
+                  <strong>Geo-Risk Index:</strong> ${geoCtx.eventsCount} global events (${geoCtx.highSeverityCount} high-sev) · FX USD/JPY: ${p?.fxRates?.JPY ?? '--'} · USD/EUR: ${p?.fxRates?.EUR ?? '--'} · USD/INR: ${p?.fxRates?.INR ?? '--'}
                 </div>
               </div>
             </div>`
-            : `<div class="intel-deck-card accent-green" style="padding:26px;text-align:center;">
-                <div style="font-size:13px;color:var(--neon-yellow);" class="mono-meta">${this.loading ? 'Ingesting real-time Yahoo OHLCV, Kraken L2 orderbook & FRED yield curve...' : 'Market telemetry unavailable; click Refresh Live Feeds to retry.'}</div>
+            : `<div class="intel-deck-card" style="--deck-accent:#22e58b;background:#070a0e;padding:26px;text-align:center;">
+                <div style="font-size:13px;color:#22e58b;" class="mono-meta">${this.loading ? 'Ingesting real-time OHLCV candlesticks, Kraken L2 depth & FRED curves...' : 'Market feed unavailable; click Sync Feed to retry.'}</div>
               </div>`
         }
       </div>
@@ -416,14 +355,82 @@ export class QuantMarketsWorkspace {
 
     const rerender = () => this.renderInto(container, geoCtx);
 
+    if (active) {
+      const canvas = container.querySelector<HTMLCanvasElement>('#latticeTradingCanvas');
+      const readoutEl = container.querySelector<HTMLElement>('#marketsCrosshairReadout');
+      if (canvas) {
+        this.chartCtrl = new TradingChartCanvas(canvas, {
+          asset: active,
+          showEma: this.showEma,
+          showKalman: this.showKalman,
+          showGbmCone: this.showGbmCone,
+          onCrosshairMove: (txt) => {
+            if (readoutEl) {
+              readoutEl.textContent = txt || `Hover / scrub candles for exact OHLCV · Signal: ${ml?.signal} (${ml?.predicted5dReturnPct}% 5D)`;
+            }
+          },
+        });
+      }
+
+      if (this.liveStreamOn) {
+        this.tickTimer = window.setInterval(async () => {
+          try {
+            const tick = await fetchQuantTick(active.sym);
+            if (tick?.price && this.chartCtrl) {
+              this.liveTickPrice = tick.price;
+              this.chartCtrl.updateLiveTick(tick.price);
+              const priceEl = container.querySelector<HTMLElement>('#marketsLivePriceVal');
+              if (priceEl) {
+                priceEl.textContent = tick.price >= 100 ? tick.price.toLocaleString() : tick.price.toFixed(3);
+              }
+              const obEl = container.querySelector<HTMLElement>('#marketsObImb');
+              if (obEl && tick.orderbookBtc) {
+                const imb = tick.orderbookBtc.imbalance;
+                obEl.textContent = `Imbalance: ${imb >= 0 ? '+' : ''}${(imb * 100).toFixed(1)}%`;
+              }
+            }
+          } catch {}
+        }, 4500);
+      }
+    }
+
     container.querySelector('#btnQuantRefresh')?.addEventListener('click', async () => {
       await this.loadData(true, rerender, this.customSym);
+      rerender();
+    });
+
+    container.querySelector('#btnToggleTickStream')?.addEventListener('click', () => {
+      this.liveStreamOn = !this.liveStreamOn;
+      rerender();
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-mkt-tf]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tf = btn.getAttribute('data-mkt-tf') as '5m' | '15m' | '1h' | '1D';
+        if (!tf || tf === this.timeframe) return;
+        this.timeframe = tf;
+        await this.loadData(true, rerender, this.customSym);
+        rerender();
+      });
+    });
+
+    container.querySelector('#btnTogEma')?.addEventListener('click', () => {
+      this.showEma = !this.showEma;
+      rerender();
+    });
+    container.querySelector('#btnTogKalman')?.addEventListener('click', () => {
+      this.showKalman = !this.showKalman;
+      rerender();
+    });
+    container.querySelector('#btnTogGbm')?.addEventListener('click', () => {
+      this.showGbmCone = !this.showGbmCone;
       rerender();
     });
 
     container.querySelectorAll<HTMLElement>('[data-quant-sym]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.selectedSym = btn.getAttribute('data-quant-sym') || 'NVDA';
+        this.liveTickPrice = null;
         this.aiThesis = '';
         rerender();
       });
@@ -446,40 +453,40 @@ export class QuantMarketsWorkspace {
         const evidence = [
           {
             id: 'E-1',
-            source: `${active.sym} Quant Engine`,
-            spot: risk.latestPrice,
+            source: `${active.sym} ${this.timeframe} Quant`,
+            spot: this.liveTickPrice ?? risk.latestPrice,
             pct1D: `${risk.pctChange1d}%`,
             ridge5DTarget: `${ml.projectedPrice5d} (${ml.predicted5dReturnPct >= 0 ? '+' : ''}${ml.predicted5dReturnPct}%)`,
             signal: `${ml.signal} (${ml.walkForwardHitRatePct}% hit, R2=${ml.rSquared})`,
           },
           {
             id: 'E-2',
-            source: 'Stochastic Risk & Tail',
+            source: 'Stochastic Risk',
             ewmaVol: `${risk.ewmaVolPct}%`,
             sharpe: risk.sharpeRatio,
             var95: `-${risk.var95Pct}%`,
             cvar95: `-${risk.cvar95Pct}%`,
-            gbm21dRange: `P10=${mc.p10[mc.p10.length - 1]}, P50=${mc.p50[mc.p50.length - 1]}, P90=${mc.p90[mc.p90.length - 1]} (${mc.probAboveSpotPct}% upside prob)`,
+            gbmRange: `P10=${mc.p10[mc.p10.length - 1]}, P50=${mc.p50[mc.p50.length - 1]}, P90=${mc.p90[mc.p90.length - 1]} (${mc.probAboveSpotPct}% upside)`,
           },
           {
             id: 'E-3',
-            source: 'Macro, Orderbook & Geo-OSINT',
-            btcOrderbookImbalance: `${(p?.orderbookBtc.imbalance ?? 0) * 100}%`,
+            source: 'Orderbook & Macro',
+            btcOrderbookImbalance: `${((p?.orderbookBtc.imbalance ?? 0) * 100).toFixed(1)}%`,
             fearAndGreed: p?.sentiment ? `${p.sentiment.value}/100 (${p.sentiment.label})` : 'N/A',
             yieldSpread10y2y: p?.yieldCurve.t10y2y?.value ?? 'N/A',
-            activeGeoHazards: `${geoCtx.eventsCount} (${geoCtx.highSeverityCount} high-sev)`,
+            geoHazards: `${geoCtx.eventsCount} (${geoCtx.highSeverityCount} high-sev)`,
           },
         ];
         const res = await queryLatticeAiBrief({
           mode: 'brief',
-          prompt: `Synthesize a concrete quantitative allocation & risk-hedging thesis for ${active.sym} (${active.name}) strictly from [E-#] Ridge ML projections, GBM P10/P50/P90 cone probabilities, VaR/EWMA volatility, FRED 10Y-2Y spread, and geopolitical hazard backdrop.`,
+          prompt: `Generate a structured institutional trading & risk management strategy for ${active.sym} (${active.name}) strictly from [E-#] OHLCV Ridge ML, GBM P10/P50/P90 cone probabilities, EWMA volatility, Kraken L2 orderbook imbalance, FRED 10Y-2Y spread, and active geopolitical hazards.`,
           evidence,
         });
         this.aiProvider = res.providerUsed;
         this.aiThesis = res.text;
       } catch {
         this.aiProvider = 'lattice-evidence-synthesizer';
-        this.aiThesis = 'Quant strategy thesis synthesized directly from [E-#] Ridge & GBM metrics.';
+        this.aiThesis = 'Strategy model completed directly from [E-#] telemetry.';
       }
       this.aiBusy = false;
       rerender();

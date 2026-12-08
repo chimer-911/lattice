@@ -18,7 +18,7 @@ export const LATTICE_ENVIRONMENTS: EnvironmentTabDef[] = [
   { id: 'explore', label: 'Explore', shortcut: '1' },
   { id: 'investigate', label: 'Investigate', shortcut: '2' },
   { id: 'compare', label: 'Compare', shortcut: '3' },
-  { id: 'markets', label: 'Alpha Markets', shortcut: '4' },
+  { id: 'markets', label: 'Markets', shortcut: '4' },
   { id: 'monitor', label: 'Monitor', shortcut: '5' },
   { id: 'saved', label: 'Saved Work', shortcut: '6' },
 ];
@@ -632,7 +632,7 @@ export class LatticeShell {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Compare Places &amp; Indicators</h2><p style="margin:0;color:var(--text-muted);">Active context: ${escapeHtml(context)} &middot; Window: ${this.state.timeWindowHours}h.</p>`;
     }
     if (this.state.environment === 'markets') {
-      return `<h2 style="margin:0 0 6px;font-size:16px;">Geo-Quant Alpha Desk</h2><p style="margin:0;color:var(--text-muted);">Ingesting live Yahoo 3M OHLCV, Kraken L2 Orderbook &amp; FRED Yield Curve...</p>`;
+      return `<h2 style="margin:0 0 6px;font-size:16px;">Markets Terminal</h2><p style="margin:0;color:var(--text-muted);">Syncing live OHLCV candlesticks, Kraken L2 orderbook &amp; FRED macro spreads...</p>`;
     }
     if (this.state.environment === 'monitor') {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Geographic Monitoring &amp; Alerts</h2><p style="margin:0;color:var(--text-muted);">Watching perspective: ${escapeHtml(perspLabel)} (${this.state.timeWindowHours}h window).</p>`;
@@ -825,15 +825,27 @@ export class LatticeShell {
 
     const shellRootEl = this.root.querySelector<HTMLElement>('#latticeShellRoot');
     const envOverlayEl = this.root.querySelector<HTMLElement>('#latticeEnvOverlay');
+    let parallaxRaf = 0;
     shellRootEl?.addEventListener('mousemove', (e) => {
-      const rx = ((e.clientX / Math.max(1, window.innerWidth)) - 0.5) * 18;
-      const ry = ((e.clientY / Math.max(1, window.innerHeight)) - 0.5) * 14;
-      shellRootEl.style.setProperty('--shell-px', `${(-rx).toFixed(1)}px`);
-      shellRootEl.style.setProperty('--shell-py', `${(-ry).toFixed(1)}px`);
+      if (parallaxRaf) return;
+      const cx = e.clientX;
+      const cy = e.clientY;
+      parallaxRaf = window.requestAnimationFrame(() => {
+        parallaxRaf = 0;
+        const rx = ((cx / Math.max(1, window.innerWidth)) - 0.5) * 14;
+        const ry = ((cy / Math.max(1, window.innerHeight)) - 0.5) * 10;
+        shellRootEl.style.setProperty('--shell-px', `${(-rx).toFixed(1)}px`);
+        shellRootEl.style.setProperty('--shell-py', `${(-ry).toFixed(1)}px`);
+      });
     });
+    let scrollRaf = 0;
     envOverlayEl?.addEventListener('scroll', () => {
-      shellRootEl?.style.setProperty('--env-sy', `${Math.round(-envOverlayEl.scrollTop * 0.16)}px`);
-    });
+      if (scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        shellRootEl?.style.setProperty('--env-sy', `${Math.round(-envOverlayEl.scrollTop * 0.14)}px`);
+      });
+    }, { passive: true });
   }
 
   private wireKeyboardShortcuts(): void {
