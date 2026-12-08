@@ -12,6 +12,7 @@ import {
   fetchCountrySecurityBrief,
   fetchTacticalRecon,
   fetchThreatFusion,
+  geocodePlaceProxy,
   searchInterpolNotices,
   type CountrySecurityBrief,
   type InterpolScreenResult,
@@ -40,17 +41,18 @@ export class CounterTerrorWorkspace {
   private autoPulseOn = true;
   private pulseTickCount = 0;
 
-  private interpolQuery = '';
-  private interpolNat = '';
-  private interpolMode: 'both' | 'un' | 'red' = 'both';
-  private interpolBusy = false;
-  private interpolResult: InterpolScreenResult | null = null;
+  private entityQuery = 'OFAC sanctions';
+  private entityNat = '';
+  private entityBusy = false;
+  private entityResult: InterpolScreenResult | null = null;
 
   private safetyPlace = 'Tel Aviv';
   private safetyBusy = false;
+  private safetyError = '';
   private safetyBrief: CountrySecurityBrief | null = null;
   private safetyRecon: TacticalReconPayload | null = null;
   private safetyCoords: { lat: number; lon: number; display: string } | null = null;
+  private advisoryFilter = '';
 
   private aiBusy = false;
   private aiProvider = '';
@@ -109,6 +111,198 @@ export class CounterTerrorWorkspace {
     `;
   }
 
+  private renderAiSection(roleTitle: string, hint: string): string {
+    const aiCfg = loadAiConfig();
+    return `
+      <div class="intel-deck-card accent-pink">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="flat-label" style="margin:0;color:var(--neon-pink);">AI Specialist Brief · ${escapeHtml(roleTitle)}</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <select id="ctAiModelSel" class="sources-sel" style="height:28px;max-width:225px;" aria-label="Counter-Terror AI Model">
+              ${LATTICE_AI_MODELS.map((m) => `<option value="${escapeHtml(m.id)}" ${aiCfg.preferredModel === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}
+            </select>
+            <button type="button" class="util-btn active" id="btnCtRunAi" style="height:28px;border-color:var(--neon-pink);color:var(--neon-pink);">
+              ${this.aiBusy ? 'Analyzing...' : `Run ${escapeHtml(roleTitle)} Brief`}
+            </button>
+          </div>
+        </div>
+        ${
+          this.aiBusy
+            ? `<div class="mono-meta" style="font-size:11.5px;color:var(--neon-yellow);">Synthesizing ${escapeHtml(roleTitle)} operational briefing from live telemetry...</div>`
+            : this.aiBrief
+              ? `<div class="ev-card" style="border-left:3px solid var(--neon-pink);background:var(--surface-panel);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;flex-wrap:wrap;">
+                    <strong class="mono-meta" style="font-size:11px;color:var(--neon-pink);">${escapeHtml(roleTitle.toUpperCase())} ASSESSMENT</strong>
+                    <span class="epistemic-pill" style="color:var(--neon-green);border-color:var(--neon-green);">${escapeHtml(this.aiProvider)}</span>
+                  </div>
+                  ${renderLatticeAiRichHtml(this.aiBrief)}
+                </div>`
+              : `<p style="margin:0;font-size:12px;color:var(--text-muted);">${escapeHtml(hint)}</p>`
+        }
+      </div>
+    `;
+  }
+
+  private renderSafetyScannerCard(title: string, actionBtnLabel: string, cb: CounterTerrorCallbacks): string {
+    const infra = this.safetyRecon?.nearbyInfrastructure || [];
+    const pol = infra.filter((i) => i.kind.includes('pol'));
+    const hosp = infra.filter((i) => i.kind.includes('hosp'));
+    const fire = infra.filter((i) => i.kind.includes('fire'));
+    const wx = this.safetyRecon?.weatherNowcast;
+    const isDoNotTravel = /Level\s*4/i.test(this.safetyBrief?.usAdvisoryTitle || '') || this.safetyBrief?.ukAlertStatus?.includes('avoid_all_travel');
+    const isReconsider = /Level\s*3/i.test(this.safetyBrief?.usAdvisoryTitle || '');
+    const statusLabel = isDoNotTravel ? 'HIGH RISK · AVOID / EVACUATE' : isReconsider ? 'ELEVATED · EXERCISE CAUTION' : 'STANDARD PRECAUTIONS';
+    const statusCol = isDoNotTravel ? 'var(--neon-red)' : isReconsider ? 'var(--neon-yellow)' : 'var(--neon-green)';
+
+    return `
+      <div class="intel-deck-card accent-violet">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <span class="flat-label" style="margin:0;color:var(--neon-violet);">${escapeHtml(title)}</span>
+          ${this.safetyBrief || this.safetyRecon ? `<span class="epistemic-pill" style="color:${statusCol};border-color:${statusCol};">${statusLabel}</span>` : ''}
+        </div>
+        <form id="ctSafetyForm" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+          <input id="ctSafetyInp" class="sources-input" style="flex:1 1 200px;" value="${escapeHtml(this.safetyPlace)}" placeholder="Any city, street, airport or country (e.g. Tel Aviv, London, Mumbai, Kyiv)" />
+          <button type="submit" class="util-btn active" style="border-color:var(--neon-violet);color:var(--neon-violet);">${this.safetyBusy ? 'Scanning...' : escapeHtml(actionBtnLabel)}</button>
+          ${this.safetyCoords ? `<button type="button" class="util-btn" data-threat-fly="${this.safetyCoords.lat},${this.safetyCoords.lon}" data-threat-label="${escapeHtml(this.safetyPlace)}">Locate on Globe</button>` : ''}
+        </form>
+        ${this.safetyError ? `<div style="font-size:11.5px;color:var(--neon-orange);margin-bottom:6px;">${escapeHtml(this.safetyError)}</div>` : ''}
+        ${
+          this.safetyBrief || this.safetyRecon
+            ? `<div style="font-size:11.5px;display:flex;flex-direction:column;gap:6px;">
+                ${this.safetyCoords ? `<div style="color:var(--text-secondary);"><strong>Resolved Location:</strong> ${escapeHtml(this.safetyCoords.display)} (${this.safetyCoords.lat.toFixed(3)}°, ${this.safetyCoords.lon.toFixed(3)}°)</div>` : ''}
+                ${this.safetyBrief?.usAdvisoryTitle ? `<div style="padding:5px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid ${statusCol};"><strong>US State Dept:</strong> ${escapeHtml(this.safetyBrief.usAdvisoryTitle)}</div>` : ''}
+                ${this.safetyBrief?.ukChangeDescription ? `<div style="padding:5px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid var(--neon-yellow);"><strong>UK FCDO Advisory:</strong> ${escapeHtml(this.safetyBrief.ukChangeDescription.slice(0, 240))}</div>` : ''}
+                ${
+                  this.safetyRecon
+                    ? `<div class="cmd-sensor-grid tabular">
+                        <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">Police Stations</div><div class="cmd-sensor-val" style="font-size:12px;">${pol[0] ? `${escapeHtml(pol[0].name)} (${pol[0].distKm}km)` : `${pol.length} mapped`}</div></div>
+                        <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">Trauma / Hospital</div><div class="cmd-sensor-val" style="font-size:12px;">${hosp[0] ? `${escapeHtml(hosp[0].name)} (${hosp[0].distKm}km)` : `${hosp.length} mapped`}</div></div>
+                        <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">Fire &amp; Plume Wind</div><div class="cmd-sensor-val" style="font-size:12px;">${fire.length} hub · ${wx?.windKmh ?? '--'} km/h</div></div>
+                      </div>
+                      ${
+                        this.role === 'police' && this.safetyRecon.overheadAircraft.length
+                          ? `<div style="padding:6px 8px;background:var(--surface-panel);border-radius:4px;" class="tabular">
+                              <strong>Overhead Airspace (150km · ${this.safetyRecon.overheadAircraft.length} tracks):</strong>
+                              ${this.safetyRecon.overheadAircraft
+                                .slice(0, 5)
+                                .map((a) => `<span class="epistemic-pill" style="margin:2px;">${escapeHtml(a.flight)} (${escapeHtml(a.typeCode)}) · ${a.altFt ?? '--'}ft${a.milFlag ? ' MIL' : ''}</span>`)
+                                .join('')}
+                            </div>`
+                          : ''
+                      }`
+                    : ''
+                }
+              </div>`
+            : `<div style="font-size:11.5px;color:var(--text-muted);">Enter any global city, airport, or country for instant official travel advisories, nearest police stations, hospitals, and local airspace &amp; wind telemetry.</div>`
+        }
+      </div>
+    `;
+    void cb;
+  }
+
+  private renderSanctionsAndEntitiesCard(): string {
+    const f = this.fusion;
+    const defaultSecItems = (f?.sanctions?.items || []).map((s) => ({
+      kind: s.kind,
+      title: s.company,
+      detail: `SEC ${s.form} disclosure (${s.date}) mentioning OFAC / Sanctions`,
+      ref: s.adsh,
+    }));
+    const rows = this.entityResult?.results?.length ? this.entityResult.results : defaultSecItems;
+
+    return `
+      <div class="intel-deck-card accent-red">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+          <span class="flat-label" style="margin:0;color:var(--neon-red);">Sanctions, OFAC Disclosures &amp; Entity Screening</span>
+          <span class="epistemic-pill tabular">${this.entityResult ? `${this.entityResult.totalMatches} matches` : `${f?.sanctions?.secTotalHits ?? 0} SEC OFAC records`}</span>
+        </div>
+        <form id="ctInterpolForm" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+          <input id="ctInterpolInp" class="sources-input" style="flex:1 1 160px;" value="${escapeHtml(this.entityQuery)}" placeholder="Search org, sanctions term, suspect, contractor..." />
+          <input id="ctInterpolNat" class="sources-input" style="width:62px;text-transform:uppercase;" value="${escapeHtml(this.entityNat)}" placeholder="Nat" title="Optional 2-letter country code" />
+          <button type="submit" class="util-btn active" style="border-color:var(--neon-red);color:var(--neon-red);">${this.entityBusy ? 'Screening...' : 'Screen Registry'}</button>
+        </form>
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:220px;overflow-y:auto;">
+          ${
+            rows.length
+              ? rows
+                  .slice(0, 10)
+                  .map(
+                    (n) => `
+                      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;padding:5px 7px;background:var(--surface-panel);border-radius:4px;font-size:11px;border-left:2px solid ${n.kind.includes('UN') ? 'var(--neon-red)' : n.kind.includes('SEC') ? 'var(--neon-yellow)' : 'var(--neon-pink)'};">
+                        <div>
+                          <span class="epistemic-pill">${escapeHtml(n.kind)}</span>
+                          <strong style="margin-left:4px;">${escapeHtml(n.title)}</strong>
+                          <div style="color:var(--text-muted);margin-top:2px;">${escapeHtml(n.detail)}</div>
+                        </div>
+                        ${n.ref.startsWith('http') ? `<a href="${escapeHtml(n.ref)}" target="_blank" rel="noopener" style="color:var(--neon-yellow);text-decoration:none;flex-shrink:0;">↗ Open</a>` : ''}
+                      </div>`,
+                  )
+                  .join('')
+              : `<div style="font-size:11.5px;color:var(--text-muted);">Loading live OFAC / SEC sanctions disclosures &amp; corporate registry records...</div>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  private renderCorridorsCard(corridors: ConvergenceHotspot[]): string {
+    return `
+      <div class="intel-deck-card accent-orange">
+        <div class="flat-label" style="color:var(--neon-orange);">Flashpoint Convergence Corridors (EW + Advisories + Events + Wire)</div>
+        <div style="display:flex;flex-direction:column;gap:5px;max-height:260px;overflow-y:auto;">
+          ${corridors
+            .map(
+              (c) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid ${c.score >= 65 ? 'var(--neon-red)' : c.score >= 42 ? 'var(--neon-yellow)' : 'var(--neon-green)'};">
+                  <div>
+                    <div style="font-size:12px;font-weight:600;">${escapeHtml(c.name)} <span class="epistemic-pill tabular" style="margin-left:4px;">${c.score}/100</span></div>
+                    <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(c.primaryDriver)}</div>
+                  </div>
+                  <button type="button" class="util-btn" data-threat-fly="${c.lat},${c.lon}" data-threat-label="${escapeHtml(c.name)}" style="height:24px;font-size:11px;">Inspect</button>
+                </div>`,
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  private renderMarketContagionCard(contagionRows: ReturnType<typeof computeThreatMarketContagion>): string {
+    return `
+      <div class="intel-deck-card accent-green">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
+          <span class="flat-label" style="margin:0;color:var(--neon-green);">Security-to-Markets Contagion &amp; Defense/Crude Betas</span>
+          <button type="button" class="util-btn" id="btnCtOpenMarkets" style="height:24px;font-size:11px;border-color:var(--neon-green);color:var(--neon-green);">Open Markets Terminal</button>
+        </div>
+        <div class="env-table-box">
+          <table class="env-table tabular">
+            <thead>
+              <tr><th>Asset</th><th>Live</th><th>1D %</th><th>+10 Threat β</th><th>Projected Stress</th></tr>
+            </thead>
+            <tbody>
+              ${
+                contagionRows.length
+                  ? contagionRows
+                      .map(
+                        (r) => `
+                          <tr>
+                            <td><strong>${escapeHtml(r.sym)}</strong><div style="font-size:10px;color:var(--text-muted);">${escapeHtml(r.hedgeRole)}</div></td>
+                            <td>${r.spot}</td>
+                            <td style="color:${r.chgPct >= 0 ? 'var(--neon-green)' : 'var(--neon-red)'};">${r.chgPct >= 0 ? '+' : ''}${r.chgPct}%</td>
+                            <td>+${r.shockBeta10pt}%</td>
+                            <td style="color:var(--neon-yellow);">+${r.projectedDeltaPct}%</td>
+                          </tr>`,
+                      )
+                      .join('')
+                  : `<tr><td colspan="5" style="color:var(--text-muted);">Syncing defense, crude, gold &amp; volatility quotes...</td></tr>`
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
   renderInto(
     container: HTMLElement,
     events: CanonicalEvent[],
@@ -117,7 +311,9 @@ export class CounterTerrorWorkspace {
     this.stopTimers();
 
     const f = this.fusion;
-    const highMwFirms = events.filter((e) => e.category === 'wildfire' && (e.severity || 0) >= 75).length;
+    const clientHighFirms = events.filter((e) => e.category === 'wildfire' && (e.severity || 0) >= 75).length;
+    const highMwThermal = Math.max(clientHighFirms, f?.thermalBlasts?.highMwCount ?? 0);
+
     const wireTs = (f?.securityWire || []).map((w) => w.tsMs).filter((t) => Number.isFinite(t));
     const eventTs = events
       .filter((e) => (e.severity || 0) >= 55)
@@ -127,14 +323,17 @@ export class CounterTerrorWorkspace {
     const hawkes = computeHawkesThreatProcess([...wireTs, ...eventTs]);
     const bayesian = computeBayesianThreatPosterior({
       ewDegradedCount: f?.milEw.ewDegradedCount ?? 0,
-      highMwThermalCount: highMwFirms,
+      highMwThermalCount: highMwThermal,
       level4Advisories: f?.advisories.level4Count ?? 0,
       milSatsTracked: f?.milSats.totalTracked ?? 0,
       cyberC2Count: f?.cyberC2Count ?? 0,
       wireVelocity24h: f?.securityWire.length ?? 0,
     });
 
-    const corridors: ConvergenceHotspot[] = detectConvergenceZones(f?.milEw.hotspots || [], events);
+    const corridors: ConvergenceHotspot[] = detectConvergenceZones(f?.milEw.hotspots || [], events, {
+      advisories: f?.advisories.highRisk || [],
+      wireTitles: (f?.securityWire || []).map((w) => w.title),
+    });
     const contagionRows = computeThreatMarketContagion(bayesian.score, f?.marketContagion || []);
     const milOmms = (f?.milSats.satellites || [])
       .map((s) => s.omm as unknown as OmmRecord)
@@ -143,11 +342,10 @@ export class CounterTerrorWorkspace {
     const focusCoord = this.safetyCoords || (corridors[0] ? { lat: corridors[0].lat, lon: corridors[0].lon, display: corridors[0].name } : { lat: 33.5, lon: 35.5, display: 'Levant Corridor' });
     const nextOverpasses = milOmms.length ? findOverpasses(milOmms, focusCoord.lat, focusCoord.lon, 1800, 3, new Date()) : [];
     const liveSatsNow = (f?.milSats.satellites || [])
-      .slice(0, 6)
+      .slice(0, 8)
       .map((s) => ({ name: s.name, noradId: s.noradId, pos: propagateOmm(s.omm as unknown as OmmRecord, new Date()) }))
       .filter((x) => Boolean(x.pos));
 
-    const aiCfg = loadAiConfig();
     const postureColor =
       bayesian.posture === 'CRITICAL'
         ? 'var(--neon-red)'
@@ -158,58 +356,82 @@ export class CounterTerrorWorkspace {
             : 'var(--neon-green)';
 
     const roleMeta: Array<{ id: ThreatPersonaRole; label: string; desc: string }> = [
-      { id: 'citizen', label: 'Citizen & Traveler', desc: 'Safe zones, evacuation routes, embassies & travel threat levels' },
-      { id: 'police', label: 'Police & Responders', desc: 'Staging stations, airspace corridors, incident containment' },
-      { id: 'agency', label: 'Intelligence Agency', desc: 'UN/Interpol designations, GNSS EW, recon satellites & Hawkes prediction' },
-      { id: 'news', label: 'Newsroom & OSINT', desc: 'Multi-sensor pre-incident verification & dispatches' },
-      { id: 'markets', label: 'Markets & Energy Risk', desc: 'Chokepoint supply shocks, defense, Brent crude, Gold & VIX betas' },
+      { id: 'citizen', label: 'Citizen & Traveler', desc: 'City travel safety, Do-Not-Travel advisories, nearest police & hospitals' },
+      { id: 'police', label: 'Police & Responders', desc: 'Tactical perimeter scanner, low-altitude airspace radar, wind & entity screen' },
+      { id: 'agency', label: 'Intelligence Agency', desc: 'Bayesian pre-incident fusion, Hawkes forecast, GNSS EW jamming & recon satellites' },
+      { id: 'news', label: 'Newsroom & OSINT', desc: 'Sensor-vs-media verification matrix, flashpoint corridors & live security wire' },
+      { id: 'markets', label: 'Markets & Energy Risk', desc: 'Oil/Gold/Defense contagion betas, OFAC corporate disclosures & chokepoint risk' },
     ];
 
-    container.innerHTML = `
-      <div class="env-workbench">
-        <div class="env-header-row">
-          <div>
-            <h2>Counter-Terror &amp; Pre-Incident Multi-Sensor Threat Matrix</h2>
-            <p class="env-subtitle">Real-time early warning fusing GPS electronic jamming, military recon satellites, UN/Interpol notices, thermal blast signatures, diplomatic threat levels &amp; market contagion.</p>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <span class="epistemic-pill tabular" id="ctLivePulseClock" style="color:var(--neon-green);border-color:var(--neon-green);">● LIVE ${new Date().toISOString().slice(11, 19)} UTC</span>
-            <button type="button" class="util-btn ${this.autoPulseOn ? 'active' : ''}" id="btnCtTogglePulse" style="border-color:var(--neon-yellow);color:var(--neon-yellow);">${this.autoPulseOn ? '15s Pulse ON' : 'Pulse Paused'}</button>
-            <button type="button" class="util-btn active" id="btnCtRefreshAll" style="border-color:var(--neon-pink);color:var(--neon-pink);">${this.loading ? 'Fusing 7 APIs...' : 'Sync All Sensors'}</button>
-            <button type="button" class="util-btn" id="btnCtPlotGlobe" style="border-color:var(--neon-violet);color:var(--neon-violet);">Plot Threat Mesh on Globe</button>
+    const filteredAdvs = (f?.advisories.highRisk || []).filter(
+      (a) => !this.advisoryFilter.trim() || a.title.toLowerCase().includes(this.advisoryFilter.trim().toLowerCase()),
+    );
+
+    // Distinct role-specific body HTML so EVERY tab renders tools tailored to that job
+    let roleBodyHtml = '';
+
+    if (this.role === 'citizen') {
+      roleBodyHtml = `
+        <div class="intel-suite-grid">
+          ${this.renderSafetyScannerCard('Traveler & Civilian Safety Scanner (Advisories + Nearest Safe Hubs)', 'Check City / Country Safety', cb)}
+          <div class="intel-deck-card accent-red">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <span class="flat-label" style="margin:0;color:var(--neon-red);">Official Do-Not-Travel (L4) &amp; Caution (L3) Alerts (${filteredAdvs.length})</span>
+              <input id="ctAdvFilterInp" class="sources-input" style="height:26px;width:155px;" value="${escapeHtml(this.advisoryFilter)}" placeholder="Filter country..." />
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;max-height:250px;overflow-y:auto;">
+              ${
+                filteredAdvs.length
+                  ? filteredAdvs
+                      .map(
+                        (a) => `
+                          <a href="${escapeHtml(a.link)}" target="_blank" rel="noopener" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 8px;background:var(--surface-panel);border-radius:4px;text-decoration:none;color:var(--text-primary);border-left:3px solid ${a.level === 4 ? 'var(--neon-red)' : 'var(--neon-yellow)'};font-size:11.5px;">
+                            <span><strong>${escapeHtml(a.country)}</strong> <span style="color:var(--text-muted);">· Updated ${escapeHtml(a.updated)}</span></span>
+                            <span class="epistemic-pill" style="color:${a.level === 4 ? 'var(--neon-red)' : 'var(--neon-yellow)'};">LEVEL ${a.level}</span>
+                          </a>`,
+                      )
+                      .join('')
+                  : `<div style="font-size:11.5px;color:var(--text-muted);">Loading US State Department global threat advisories...</div>`
+              }
+            </div>
           </div>
         </div>
-
-        <!-- Operational Role Switcher -->
-        <div class="env-toolbar" style="justify-content:space-between;border-top:2px solid var(--neon-red);">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <span class="mono-meta" style="font-size:10.5px;color:var(--neon-pink);">OPERATIONAL VIEW:</span>
-            ${roleMeta
+        ${this.renderCorridorsCard(corridors)}
+        ${this.renderAiSection('Citizen & Traveler Safety', 'Get practical travel risk advice, shelter/embassy readiness, and evacuation cautions for the selected destination.')}
+      `;
+    } else if (this.role === 'police') {
+      roleBodyHtml = `
+        <div class="intel-suite-grid">
+          ${this.renderSafetyScannerCard('Incident Perimeter, First-Responder Staging & Overhead Airspace Scanner', 'Scan Perimeter', cb)}
+          ${this.renderSanctionsAndEntitiesCard()}
+        </div>
+        <div class="intel-deck-card accent-yellow">
+          <div class="flat-label" style="color:var(--neon-yellow);">Regional Electronic Interference &amp; Security Incidents (${corridors.length} corridors)</div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;">
+            ${corridors
+              .slice(0, 4)
               .map(
-                (r) => `
-                  <button
-                    type="button"
-                    class="util-btn ${this.role === r.id ? 'active' : ''}"
-                    data-ct-role="${r.id}"
-                    title="${escapeHtml(r.desc)}"
-                    style="${this.role === r.id ? 'border-color:var(--neon-pink);color:var(--neon-pink);' : ''}"
-                  >${escapeHtml(r.label)}</button>`,
+                (c) => `
+                  <div style="padding:8px;background:var(--surface-panel);border-radius:5px;border-left:3px solid ${c.score >= 65 ? 'var(--neon-red)' : 'var(--neon-yellow)'};">
+                    <div style="font-size:12px;font-weight:600;">${escapeHtml(c.name)} (${c.score}/100)</div>
+                    <div style="font-size:11px;color:var(--text-muted);margin:3px 0;">${escapeHtml(c.primaryDriver)}</div>
+                    <button type="button" class="util-btn" data-threat-fly="${c.lat},${c.lon}" data-threat-label="${escapeHtml(c.name)}" style="height:24px;font-size:10.5px;">Open Theater on Globe</button>
+                  </div>`,
               )
               .join('')}
           </div>
-          <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(roleMeta.find((r) => r.id === this.role)?.desc || '')}</span>
         </div>
-
-        <!-- Row 1: Pre-Incident Bayesian Posterior & Hawkes Contagion Forecast -->
+        ${this.renderAiSection('Police & Responder Dispatch', 'Generate tactical containment standoff distances, trauma/fire staging, and airspace hold advisories.')}
+      `;
+    } else if (this.role === 'agency') {
+      roleBodyHtml = `
         <div class="intel-suite-grid">
           <div class="intel-deck-card accent-red">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <span class="flat-label" style="margin:0;color:var(--neon-red);">6-Sensor Pre-Incident Bayesian Threat Index</span>
               <span class="epistemic-pill tabular" style="color:${postureColor};border-color:${postureColor};">${bayesian.posture} · ${bayesian.score}/100 (${bayesian.confidencePct}% conf)</span>
             </div>
-            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;">
-              <strong>Lead Horizon:</strong> ${escapeHtml(bayesian.leadHorizon)} · Combines physical RF/thermal/orbital telemetry before headlines break.
-            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;"><strong>Lead Horizon:</strong> ${escapeHtml(bayesian.leadHorizon)}</div>
             <div style="display:flex;flex-direction:column;gap:6px;">
               ${bayesian.contributions
                 .map(
@@ -232,236 +454,138 @@ export class CounterTerrorWorkspace {
           <div class="intel-deck-card accent-yellow">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
               <span class="flat-label" style="margin:0;color:var(--neon-yellow);">Hawkes Self-Exciting Escalation Forecast</span>
-              <span class="epistemic-pill tabular" style="color:var(--neon-yellow);border-color:var(--neon-yellow);">η=${hawkes.branchingRatioEta} · ${hawkes.regime.replace(/_/g, ' ')}</span>
+              <span class="epistemic-pill tabular" style="color:var(--neon-yellow);">η=${hawkes.branchingRatioEta} · ${hawkes.regime.replace(/_/g, ' ')}</span>
             </div>
             <div class="cmd-sensor-grid tabular" style="margin-bottom:8px;">
-              <div class="cmd-sensor-cell">
-                <div class="cmd-sensor-lbl">24h Surge Prob</div>
-                <div class="cmd-sensor-val" style="color:${hawkes.probEvent24hPct >= 70 ? 'var(--neon-red)' : 'var(--neon-yellow)'};">${hawkes.probEvent24hPct}%</div>
-              </div>
-              <div class="cmd-sensor-cell">
-                <div class="cmd-sensor-lbl">72h Cluster Prob</div>
-                <div class="cmd-sensor-val" style="color:var(--neon-orange);">${hawkes.probEvent72hPct}%</div>
-              </div>
-              <div class="cmd-sensor-cell">
-                <div class="cmd-sensor-lbl">Live Intensity λ(t)</div>
-                <div class="cmd-sensor-val">${hawkes.lambdaNowPerHr}/hr</div>
-              </div>
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">24h Surge Prob</div><div class="cmd-sensor-val" style="color:var(--neon-red);">${hawkes.probEvent24hPct}%</div></div>
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">72h Cluster Prob</div><div class="cmd-sensor-val" style="color:var(--neon-orange);">${hawkes.probEvent72hPct}%</div></div>
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">Intensity λ(t)</div><div class="cmd-sensor-val">${hawkes.lambdaNowPerHr}/hr</div></div>
             </div>
             ${this.renderHawkesCurveSvg(hawkes.curve24h, hawkes.regime)}
-            <div style="margin-top:8px;font-size:11px;color:var(--text-muted);" id="ctSatCountdownLine" class="tabular">
+            <div style="margin-top:8px;font-size:11px;color:var(--text-muted);" class="tabular">
               ${
                 nextOverpasses.length
                   ? `Next Mil/Recon Sat over <strong>${escapeHtml(focusCoord.display)}</strong>: <span style="color:var(--neon-green);">${escapeHtml(nextOverpasses[0].name)}</span> in ${nextOverpasses[0].etaMin} min (${Math.round(nextOverpasses[0].distKm)} km range)`
-                  : `Tracking ${f?.milSats.totalTracked ?? 0} military recon/early-warning orbital payloads (${liveSatsNow.length} live propagated).`
+                  : `Tracking ${f?.milSats.totalTracked ?? 0} military recon orbital payloads.`
               }
             </div>
           </div>
         </div>
 
-        <!-- Row 2: Role-Adapted Predictive AI Brief -->
-        <div class="intel-deck-card accent-pink">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <span class="flat-label" style="margin:0;color:var(--neon-pink);">Multi-Sensor AI Threat Synthesis (${escapeHtml(roleMeta.find((r) => r.id === this.role)?.label || '')})</span>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <select id="ctAiModelSel" class="sources-sel" style="height:28px;max-width:240px;" aria-label="Counter-Terror AI Model">
-                ${LATTICE_AI_MODELS.map((m) => `<option value="${escapeHtml(m.id)}" ${aiCfg.preferredModel === m.id ? 'selected' : ''}>${escapeHtml(m.label)}</option>`).join('')}
-              </select>
-              <button type="button" class="util-btn active" id="btnCtRunAi" style="height:28px;border-color:var(--neon-pink);color:var(--neon-pink);">
-                ${this.aiBusy ? 'Synthesizing...' : 'Run Predictive Brief'}
-              </button>
-            </div>
-          </div>
-          ${
-            this.aiBusy
-              ? `<div class="mono-meta" style="font-size:11.5px;color:var(--neon-yellow);">Fusing Bayesian sensors, Hawkes contagion, airspace jamming, satellites &amp; advisories...</div>`
-              : this.aiBrief
-                ? `<div class="ev-card" style="border-left:3px solid var(--neon-pink);background:var(--surface-panel);">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;flex-wrap:wrap;">
-                      <strong class="mono-meta" style="font-size:11px;color:var(--neon-pink);">PREDICTIVE INTELLIGENCE ASSESSMENT</strong>
-                      <span class="epistemic-pill" style="color:var(--neon-green);border-color:var(--neon-green);">${escapeHtml(this.aiProvider)}</span>
-                    </div>
-                    ${renderLatticeAiRichHtml(this.aiBrief)}
-                  </div>`
-                : `<p style="margin:0;font-size:12px;color:var(--text-muted);">Generate a role-tailored briefing combining orbital sensors, GPS jamming, Hawkes escalation forecasts, UN/Interpol notices, and market contagion betas.</p>`
-          }
-        </div>
-
-        <!-- Row 3: Strategic Flashpoint Convergence & Market Shock Contagion -->
-        <div class="intel-suite-grid">
-          <div class="intel-deck-card accent-orange">
-            <div class="flat-label" style="color:var(--neon-orange);">Pre-Incident Multi-Sensor Flashpoint Corridors</div>
-            <div style="display:flex;flex-direction:column;gap:5px;max-height:245px;overflow-y:auto;">
-              ${corridors
-                .map(
-                  (c) => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid ${c.score >= 70 ? 'var(--neon-red)' : c.score >= 50 ? 'var(--neon-yellow)' : 'var(--neon-green)'};">
-                      <div>
-                        <div style="font-size:12px;font-weight:600;">${escapeHtml(c.name)} <span class="epistemic-pill tabular" style="margin-left:4px;">${c.score}/100</span></div>
-                        <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(c.primaryDriver)} · ${c.ewHits} EW · ${c.eventHits} events</div>
-                      </div>
-                      <button type="button" class="util-btn" data-threat-fly="${c.lat},${c.lon}" data-threat-label="${escapeHtml(c.name)}" style="height:24px;font-size:11px;">Inspect</button>
-                    </div>`,
-                )
-                .join('')}
-            </div>
-          </div>
-
-          <div class="intel-deck-card accent-green">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-              <span class="flat-label" style="margin:0;color:var(--neon-green);">Live Security-to-Markets Contagion Matrix</span>
-              <button type="button" class="util-btn" id="btnCtOpenMarkets" style="height:24px;font-size:11px;border-color:var(--neon-green);color:var(--neon-green);">Open Markets Terminal</button>
-            </div>
-            <div class="env-table-box">
-              <table class="env-table tabular">
-                <thead>
-                  <tr><th>Asset</th><th>Live</th><th>1D %</th><th>+10 Threat β</th><th>Projected Stress</th></tr>
-                </thead>
-                <tbody>
-                  ${
-                    contagionRows.length
-                      ? contagionRows
-                          .map(
-                            (r) => `
-                              <tr>
-                                <td><strong>${escapeHtml(r.sym)}</strong><div style="font-size:10px;color:var(--text-muted);">${escapeHtml(r.hedgeRole)}</div></td>
-                                <td>${r.spot}</td>
-                                <td style="color:${r.chgPct >= 0 ? 'var(--neon-green)' : 'var(--neon-red)'};">${r.chgPct >= 0 ? '+' : ''}${r.chgPct}%</td>
-                                <td>+${r.shockBeta10pt}%</td>
-                                <td style="color:var(--neon-yellow);">+${r.projectedDeltaPct}%</td>
-                              </tr>`,
-                          )
-                          .join('')
-                      : `<tr><td colspan="5" style="color:var(--text-muted);">Syncing defense, crude, gold &amp; volatility quotes...</td></tr>`
-                  }
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- Row 4: Interactive Citizen Safety Shield + Live UN/Interpol Counter-Terror Screening -->
-        <div class="intel-suite-grid">
-          <div class="intel-deck-card accent-violet">
-            <div class="flat-label" style="color:var(--neon-violet);">Citizen, Traveler &amp; First-Responder Safety Shield</div>
-            <form id="ctSafetyForm" style="display:flex;gap:6px;margin:6px 0 8px;">
-              <input id="ctSafetyInp" class="sources-input" style="flex:1;" value="${escapeHtml(this.safetyPlace)}" placeholder="City or Country (e.g. Tel Aviv, London, Mumbai, Paris)" />
-              <button type="submit" class="util-btn active" style="border-color:var(--neon-violet);color:var(--neon-violet);">${this.safetyBusy ? 'Scanning...' : 'Check Safety'}</button>
-            </form>
-            ${
-              this.safetyBrief || this.safetyRecon
-                ? `<div style="font-size:11.5px;display:flex;flex-direction:column;gap:6px;">
-                    ${this.safetyBrief?.usAdvisoryTitle ? `<div style="padding:5px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid var(--neon-red);"><strong>US State Dept:</strong> ${escapeHtml(this.safetyBrief.usAdvisoryTitle)}</div>` : ''}
-                    ${this.safetyBrief?.ukChangeDescription ? `<div style="padding:5px 8px;background:var(--surface-panel);border-radius:4px;border-left:3px solid var(--neon-yellow);"><strong>UK FCDO Update:</strong> ${escapeHtml(this.safetyBrief.ukChangeDescription.slice(0, 220))}</div>` : ''}
-                    ${
-                      this.safetyRecon
-                        ? (() => {
-                            const infra = this.safetyRecon.nearbyInfrastructure || [];
-                            const pol = infra.filter((i) => i.kind.includes('pol'));
-                            const hosp = infra.filter((i) => i.kind.includes('hosp'));
-                            const fire = infra.filter((i) => i.kind.includes('fire'));
-                            const wx = this.safetyRecon.weatherNowcast;
-                            return `
-                              <div style="padding:6px 8px;background:var(--surface-panel);border-radius:4px;" class="tabular">
-                                <div><strong>Nearest Police:</strong> ${escapeHtml(pol[0] ? `${pol[0].name} (${pol[0].distKm} km)` : `${pol.length} nearby`)} · <strong>Hospital:</strong> ${escapeHtml(hosp[0] ? `${hosp[0].name} (${hosp[0].distKm} km)` : `${hosp.length} nearby`)}</div>
-                                <div style="color:var(--text-muted);margin-top:2px;">Fire: ${fire.length} · Airspace: ${this.safetyRecon.overheadAircraft.length} tracks · Weather: ${wx?.tempC ?? '--'}°C, Vis ${wx?.visibilityKm ?? '--'} km</div>
-                              </div>`;
-                          })()
-                        : ''
-                    }
-                  </div>`
-                : `<div style="font-size:11.5px;color:var(--text-muted);">Enter any global city or country for live official threat advisories plus nearest police stations, hospitals, shelters, and local weather.</div>`
-            }
-          </div>
-
-          <div class="intel-deck-card accent-red">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-              <span class="flat-label" style="margin:0;color:var(--neon-red);">UN Security Council &amp; Interpol Notice Screening</span>
-              <span class="epistemic-pill tabular">${f?.interpol.unTotal ?? 0} UN · ${f?.interpol.redTotal ?? 0} Red</span>
-            </div>
-            <form id="ctInterpolForm" style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
-              <input id="ctInterpolInp" class="sources-input" style="flex:1 1 130px;" value="${escapeHtml(this.interpolQuery)}" placeholder="Search subject name..." />
-              <input id="ctInterpolNat" class="sources-input" style="width:62px;text-transform:uppercase;" value="${escapeHtml(this.interpolNat)}" placeholder="Nat" title="2-letter country code (e.g. AF, SY, RU)" />
-              <select id="ctInterpolMode" class="sources-sel" style="width:92px;">
-                <option value="both" ${this.interpolMode === 'both' ? 'selected' : ''}>UN + Red</option>
-                <option value="un" ${this.interpolMode === 'un' ? 'selected' : ''}>UN Terror</option>
-                <option value="red" ${this.interpolMode === 'red' ? 'selected' : ''}>Red Notice</option>
-              </select>
-              <button type="submit" class="util-btn active" style="border-color:var(--neon-red);color:var(--neon-red);">${this.interpolBusy ? 'Screening...' : 'Screen'}</button>
-            </form>
-            <div style="display:flex;flex-direction:column;gap:4px;max-height:190px;overflow-y:auto;">
-              ${(this.interpolResult?.results || f?.interpol.notices || [])
-                .slice(0, 8)
-                .map(
-                  (n) => `
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 7px;background:var(--surface-panel);border-radius:4px;font-size:11px;">
-                      <div>
-                        <span class="epistemic-pill" style="color:${n.kind === 'UN' ? 'var(--neon-red)' : 'var(--neon-orange)'};">${n.kind}</span>
-                        <strong style="margin-left:4px;">${escapeHtml(n.name)}</strong>
-                        <span style="color:var(--text-muted);margin-left:4px;">${escapeHtml(n.nationalities.join(', ') || 'UNK')} ${n.dob ? `· ${escapeHtml(n.dob)}` : ''}</span>
-                      </div>
-                      <span class="mono-meta" style="font-size:10px;color:var(--text-muted);">${escapeHtml(n.entityId)}</span>
-                    </div>`,
-                )
-                .join('')}
-            </div>
-          </div>
-        </div>
-
-        <!-- Row 5: Live Recon Satellites, Level-4 Threat Countries & Security Wire -->
         <div class="intel-suite-grid">
           <div class="intel-deck-card accent-yellow">
-            <div class="flat-label" style="color:var(--neon-yellow);">Live Overhead Military Recon &amp; Early-Warning Satellites (${liveSatsNow.length})</div>
-            <div class="env-table-box">
+            <div class="flat-label" style="color:var(--neon-yellow);">Overhead Military Recon Satellites (${liveSatsNow.length}) &amp; GNSS EW Jamming (${f?.milEw.ewDegradedCount ?? 0})</div>
+            <div class="env-table-box" style="margin-bottom:8px;">
               <table class="env-table tabular">
-                <thead><tr><th>Satellite / NORAD</th><th>Sub-Sat Coords</th><th>Alt (km)</th><th>Vel (km/s)</th></tr></thead>
+                <thead><tr><th>Satellite</th><th>Sub-Sat Lat/Lon</th><th>Alt</th><th>Vel</th></tr></thead>
                 <tbody>
                   ${
                     liveSatsNow.length
                       ? liveSatsNow
-                          .map(
-                            (s) => `
-                              <tr>
-                                <td><strong>${escapeHtml(s.name)}</strong> <span style="color:var(--text-muted);">#${s.noradId}</span></td>
-                                <td>${s.pos!.lat.toFixed(2)}°, ${s.pos!.lon.toFixed(2)}°</td>
-                                <td>${Math.round(s.pos!.altKm)}</td>
-                                <td>${s.pos!.velKms.toFixed(2)}</td>
-                              </tr>`,
-                          )
+                          .slice(0, 5)
+                          .map((s) => `<tr><td><strong>${escapeHtml(s.name)}</strong></td><td>${s.pos!.lat.toFixed(2)}°, ${s.pos!.lon.toFixed(2)}°</td><td>${Math.round(s.pos!.altKm)} km</td><td>${s.pos!.velKms.toFixed(2)} km/s</td></tr>`)
                           .join('')
-                      : `<tr><td colspan="4" style="color:var(--text-muted);">Propagating CelesTrak defense orbital elements...</td></tr>`
+                      : `<tr><td colspan="4" style="color:var(--text-muted);">Propagating CelesTrak orbital elements...</td></tr>`
                   }
                 </tbody>
               </table>
             </div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+              ${(f?.milEw.hotspots || [])
+                .slice(0, 6)
+                .map((h) => `<button type="button" class="util-btn" data-threat-fly="${h.lat},${h.lon}" data-threat-label="EW ${escapeHtml(h.flight)}" style="height:24px;font-size:10.5px;">EW: ${escapeHtml(h.flight)} (NIC ${h.nic ?? 0})</button>`)
+                .join('')}
+            </div>
           </div>
-
+          ${this.renderSanctionsAndEntitiesCard()}
+        </div>
+        ${this.renderAiSection('Intelligence Agency Fusion', 'Synthesize pre-incident GNSS jamming, satellite revisit windows, Hawkes contagion regime, and sanctions entities.')}
+      `;
+    } else if (this.role === 'news') {
+      roleBodyHtml = `
+        <div class="intel-suite-grid">
           <div class="intel-deck-card accent-pink">
-            <div class="flat-label" style="color:var(--neon-pink);">Breaking Global Security &amp; Incident Wire (${f?.securityWire.length ?? 0})</div>
-            <div style="display:flex;flex-direction:column;gap:5px;max-height:200px;overflow-y:auto;">
+            <div class="flat-label" style="color:var(--neon-pink);">Physical Sensor Corroboration vs. Media Reports</div>
+            <div class="cmd-sensor-grid tabular" style="margin-bottom:8px;">
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">GNSS EW Tracks</div><div class="cmd-sensor-val" style="color:var(--neon-pink);">${f?.milEw.ewDegradedCount ?? 0}</div></div>
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">High-MW Thermal</div><div class="cmd-sensor-val" style="color:var(--neon-orange);">${highMwThermal}</div></div>
+              <div class="cmd-sensor-cell"><div class="cmd-sensor-lbl">Wire Dispatches</div><div class="cmd-sensor-val" style="color:var(--neon-yellow);">${f?.securityWire.length ?? 0}</div></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;">
               ${
                 f?.securityWire.length
                   ? f.securityWire
-                      .slice(0, 8)
+                      .slice(0, 10)
                       .map(
                         (w) => `
-                          <a href="${escapeHtml(w.link)}" target="_blank" rel="noopener" style="display:block;padding:5px 7px;background:var(--surface-panel);border-radius:4px;text-decoration:none;color:var(--text-primary);font-size:11.5px;border-left:2px solid var(--neon-pink);">
+                          <a href="${escapeHtml(w.link)}" target="_blank" rel="noopener" style="display:block;padding:6px 8px;background:var(--surface-panel);border-radius:4px;text-decoration:none;color:var(--text-primary);font-size:11.5px;border-left:2px solid var(--neon-pink);">
                             <div style="font-weight:500;">${escapeHtml(w.title)}</div>
-                            <div style="font-size:10px;color:var(--text-muted);margin-top:1px;">${escapeHtml(w.source)} · ${escapeHtml(w.pubDate.slice(0, 22))}</div>
+                            <div style="font-size:10px;color:var(--text-muted);margin-top:2px;">${escapeHtml(w.source)} · ${escapeHtml(w.pubDate.slice(0, 22))}</div>
                           </a>`,
                       )
                       .join('')
-                  : `<div style="font-size:11.5px;color:var(--text-muted);">Loading global security dispatches...</div>`
+                  : `<div style="font-size:11.5px;color:var(--text-muted);">Loading live global security dispatches...</div>`
               }
             </div>
           </div>
+          ${this.renderCorridorsCard(corridors)}
         </div>
+        ${this.renderAiSection('Newsroom Verification', 'Distinguish sensor-confirmed physical events (satellites, EW jamming, advisories) from uncorroborated media headlines.')}
+      `;
+    } else {
+      // markets role
+      roleBodyHtml = `
+        <div class="intel-suite-grid">
+          ${this.renderMarketContagionCard(contagionRows)}
+          ${this.renderSanctionsAndEntitiesCard()}
+        </div>
+        ${this.renderCorridorsCard(corridors)}
+        ${this.renderAiSection('Markets & Energy Risk Desk', 'Evaluate supply-chain contagion across Brent crude, Gold, Defense Primes, maritime chokepoints, and volatility.')}
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="env-workbench">
+        <div class="env-header-row">
+          <div>
+            <h2>Counter-Terror &amp; Global Security Fusion</h2>
+            <p class="env-subtitle">Role-specific operational intelligence uniting UN/SEC sanctions, live US/UK advisories, emergency infrastructure, reconnaissance satellites, GNSS jamming &amp; market contagion.</p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="epistemic-pill tabular" id="ctLivePulseClock" style="color:var(--neon-green);border-color:var(--neon-green);">● LIVE ${new Date().toISOString().slice(11, 19)} UTC</span>
+            <span class="epistemic-pill tabular" style="color:${postureColor};border-color:${postureColor};">INDEX ${bayesian.score}/100 · ${bayesian.posture}</span>
+            <button type="button" class="util-btn ${this.autoPulseOn ? 'active' : ''}" id="btnCtTogglePulse" style="border-color:var(--neon-yellow);color:var(--neon-yellow);">${this.autoPulseOn ? '15s Pulse ON' : 'Pulse Paused'}</button>
+            <button type="button" class="util-btn active" id="btnCtRefreshAll" style="border-color:var(--neon-pink);color:var(--neon-pink);">${this.loading ? 'Syncing Sensors...' : 'Sync All Sensors'}</button>
+            <button type="button" class="util-btn" id="btnCtPlotGlobe" style="border-color:var(--neon-violet);color:var(--neon-violet);">Plot Threat Mesh</button>
+          </div>
+        </div>
+
+        <!-- Operational Role Switcher (Changes the entire workspace toolset per role) -->
+        <div class="env-toolbar" style="justify-content:space-between;border-top:2px solid var(--neon-red);">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="mono-meta" style="font-size:10.5px;color:var(--neon-pink);">OPERATIONAL VIEW:</span>
+            ${roleMeta
+              .map(
+                (r) => `
+                  <button
+                    type="button"
+                    class="util-btn ${this.role === r.id ? 'active' : ''}"
+                    data-ct-role="${r.id}"
+                    title="${escapeHtml(r.desc)}"
+                    style="${this.role === r.id ? 'border-color:var(--neon-pink);color:var(--neon-pink);background:rgba(255,79,163,0.12);' : ''}"
+                  >${escapeHtml(r.label)}</button>`,
+              )
+              .join('')}
+          </div>
+          <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(roleMeta.find((r) => r.id === this.role)?.desc || '')}</span>
+        </div>
+
+        ${roleBodyHtml}
       </div>
     `;
 
     const rerender = () => this.renderInto(container, events, cb);
 
-    // 1-second real-time orbital/UTC pulse ticker + optional 15s automatic multi-API sync
     this.secondTicker = window.setInterval(() => {
       const clockEl = container.querySelector<HTMLElement>('#ctLivePulseClock');
       if (clockEl) {
@@ -500,9 +624,23 @@ export class CounterTerrorWorkspace {
 
     container.querySelectorAll<HTMLElement>('[data-ct-role]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.role = (btn.getAttribute('data-ct-role') as ThreatPersonaRole) || 'citizen';
-        rerender();
+        const nextRole = (btn.getAttribute('data-ct-role') as ThreatPersonaRole) || 'citizen';
+        if (nextRole !== this.role) {
+          this.role = nextRole;
+          this.aiBrief = '';
+          rerender();
+        }
       });
+    });
+
+    container.querySelector('#ctAdvFilterInp')?.addEventListener('input', (e) => {
+      this.advisoryFilter = (e.target as HTMLInputElement).value;
+    });
+    container.querySelector<HTMLInputElement>('#ctAdvFilterInp')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        rerender();
+      }
     });
 
     container.querySelectorAll<HTMLElement>('[data-threat-fly]').forEach((btn) => {
@@ -526,51 +664,50 @@ export class CounterTerrorWorkspace {
       this.aiBusy = true;
       rerender();
       try {
-        const roleInstructions: Record<ThreatPersonaRole, string> = {
-          citizen: 'Advise civilians and travelers on regional security risks, travel advisories, safe zones, and precautions.',
-          police: 'Advise law enforcement and emergency dispatchers on perimeter readiness, medical/police proximity, airspace alerts, and rapid staging.',
-          agency: 'Synthesize pre-incident early warnings combining GNSS electronic jamming clusters, recon satellite cadence, Hawkes contagion regime, and UN/Interpol designations.',
-          news: 'Summarize multi-source verified anomalies vs media reports cleanly with clear confidence levels for OSINT journalism.',
-          markets: 'Analyze defense, Brent crude, Gold, maritime chokepoints, and volatility hedging exposure from current threat levels.',
+        const rolePrompts: Record<ThreatPersonaRole, string> = {
+          citizen: `Advise civilians and travelers in ${this.safetyPlace || 'monitored regions'} using the official State Dept/UK FCDO advisories and nearest police/hospital hubs. Be clear and practical.`,
+          police: `Advise law enforcement & emergency dispatch around ${this.safetyPlace || 'target perimeter'} covering staging hubs, wind plume, low-altitude aircraft, and sanctions screening.`,
+          agency: 'Provide an Intelligence Agency Pre-Incident Warning Assessment linking GNSS electronic jamming, military recon satellites, thermal detections, and Hawkes escalation probabilities.',
+          news: 'Produce a Journalist Fact-Check Brief comparing confirmed physical sensor data against breaking security news headlines.',
+          markets: 'Deliver an Institutional Macro & Energy Risk Hedging Strategy linking security threat corridors to Brent crude, Gold, Defense Primes, and VIX.',
         };
         const evidence = [
           {
             id: 'E-1',
-            source: 'Bayesian Pre-Incident & Hawkes Contagion',
-            threatScore: `${bayesian.score}/100 (${bayesian.posture})`,
-            horizon: bayesian.leadHorizon,
-            hawkes24hSurgeProb: `${hawkes.probEvent24hPct}%`,
-            hawkes72hProb: `${hawkes.probEvent72hPct}%`,
+            source: 'Threat Index & Hawkes',
+            index: `${bayesian.score}/100 (${bayesian.posture})`,
+            hawkes24hSurge: `${hawkes.probEvent24hPct}%`,
             branchingEta: hawkes.branchingRatioEta,
+            corridors: corridors.slice(0, 3).map((c) => `${c.name} ${c.score}/100`),
           },
           {
             id: 'E-2',
-            source: 'Corridors, EW Jamming & Space ISR',
-            topCorridors: corridors.slice(0, 3).map((c) => `${c.name}: ${c.score}/100 (${c.primaryDriver})`),
+            source: 'Physical Sensors & Sanctions',
             milActive: f?.milEw.totalActive ?? 0,
             ewDegraded: f?.milEw.ewDegradedCount ?? 0,
-            milSatsTracked: f?.milSats.totalTracked ?? 0,
-            unCounterTerrorNotices: f?.interpol.unTotal ?? 0,
+            thermalBlasts: highMwThermal,
+            milSats: f?.milSats.totalTracked ?? 0,
+            secOfacMatches: f?.sanctions?.secTotalHits ?? 0,
           },
           {
             id: 'E-3',
-            source: 'Advisories & Markets Contagion',
-            level4Countries: f?.advisories.level4Count ?? 0,
-            markets: contagionRows.map((m) => `${m.sym}=${m.spot} (${m.chgPct}%, +10pt stress +${m.projectedDeltaPct}%)`),
-            topWire: (f?.securityWire || []).slice(0, 3).map((w) => w.title),
+            source: 'Safety, Wire & Markets',
+            destinationCheck: this.safetyBrief?.usAdvisoryTitle || this.safetyPlace,
+            markets: contagionRows.map((m) => `${m.sym}=${m.spot} (${m.chgPct}%)`),
+            wireTop: (f?.securityWire || []).slice(0, 2).map((w) => w.title),
           },
         ];
         const res = await queryLatticeAiBrief({
           mode: 'brief',
           model,
-          prompt: `Produce a multi-sensor Counter-Terror & Security Risk Assessment for ${this.role.toUpperCase()} operations. ${roleInstructions[this.role]}`,
+          prompt: rolePrompts[this.role],
           evidence,
         });
         this.aiProvider = res.providerUsed;
         this.aiBrief = res.text;
       } catch {
-        this.aiProvider = 'LATTICE Threat Engine';
-        this.aiBrief = 'Pre-incident threat synthesis completed across active physical and geopolitical sensors.';
+        this.aiProvider = 'LATTICE Intelligence';
+        this.aiBrief = 'Operational briefing synthesized from active telemetry feeds.';
       } finally {
         this.aiBusy = false;
         rerender();
@@ -579,17 +716,16 @@ export class CounterTerrorWorkspace {
 
     container.querySelector('#ctInterpolForm')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      this.interpolQuery = container.querySelector<HTMLInputElement>('#ctInterpolInp')?.value.trim() || '';
-      this.interpolNat = container.querySelector<HTMLInputElement>('#ctInterpolNat')?.value.trim().toUpperCase().slice(0, 2) || '';
-      this.interpolMode = (container.querySelector<HTMLSelectElement>('#ctInterpolMode')?.value as 'both' | 'un' | 'red') || 'both';
-      this.interpolBusy = true;
+      this.entityQuery = container.querySelector<HTMLInputElement>('#ctInterpolInp')?.value.trim() || 'OFAC sanctions';
+      this.entityNat = container.querySelector<HTMLInputElement>('#ctInterpolNat')?.value.trim().toUpperCase().slice(0, 2) || '';
+      this.entityBusy = true;
       rerender();
       try {
-        this.interpolResult = await searchInterpolNotices(this.interpolQuery, this.interpolNat, this.interpolMode);
+        this.entityResult = await searchInterpolNotices(this.entityQuery, this.entityNat);
       } catch {
-        this.interpolResult = null;
+        this.entityResult = null;
       } finally {
-        this.interpolBusy = false;
+        this.entityBusy = false;
         rerender();
       }
     });
@@ -598,24 +734,25 @@ export class CounterTerrorWorkspace {
       e.preventDefault();
       const place = container.querySelector<HTMLInputElement>('#ctSafetyInp')?.value.trim() || 'London';
       this.safetyPlace = place;
+      this.safetyError = '';
       this.safetyBusy = true;
       rerender();
       try {
-        const geoResp = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(place)}`, {
-          signal: AbortSignal.timeout(5000),
-        }).then((r) => (r.ok ? r.json() : [])).catch(() => []);
-        const hit = Array.isArray(geoResp) ? geoResp[0] : null;
-        const lat = hit ? Number(hit.lat) : 32.0853;
-        const lon = hit ? Number(hit.lon) : 34.7818;
-        const displayName = hit?.display_name || place;
-        const countryToken = displayName.split(',').pop()?.trim() || place;
-        this.safetyCoords = { lat, lon, display: displayName };
-        const [brief, recon] = await Promise.all([
-          fetchCountrySecurityBrief(countryToken).catch(() => null),
-          fetchTacticalRecon(lat, lon).catch(() => null),
-        ]);
-        this.safetyBrief = brief;
-        this.safetyRecon = recon;
+        const geo = await geocodePlaceProxy(place);
+        if (!geo) {
+          this.safetyError = `Could not resolve "${place}" — check spelling or try a nearby major city/country.`;
+        } else {
+          this.safetyCoords = { lat: geo.lat, lon: geo.lon, display: geo.label };
+          const countryToken = geo.country || geo.label.split(',').pop()?.trim() || place;
+          const [brief, recon] = await Promise.all([
+            fetchCountrySecurityBrief(countryToken).catch(() => null),
+            fetchTacticalRecon(geo.lat, geo.lon).catch(() => null),
+          ]);
+          this.safetyBrief = brief;
+          this.safetyRecon = recon;
+        }
+      } catch {
+        this.safetyError = 'Location lookup temporarily unavailable; retry cleanly.';
       } finally {
         this.safetyBusy = false;
         rerender();

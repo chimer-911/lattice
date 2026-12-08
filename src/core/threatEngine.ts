@@ -217,42 +217,58 @@ function haversineKmFast(lat1: number, lon1: number, lat2: number, lon2: number)
 }
 
 const STRATEGIC_CORRIDORS = [
-  { id: 'levant', name: 'Eastern Med & Levant', region: 'Middle East', lat: 33.5, lon: 35.5 },
-  { id: 'redsea', name: 'Red Sea & Bab el-Mandeb', region: 'Maritime Chokepoint', lat: 13.5, lon: 42.8 },
-  { id: 'hormuz', name: 'Strait of Hormuz & Gulf', region: 'Energy Corridor', lat: 26.5, lon: 56.3 },
-  { id: 'blacksea', name: 'Black Sea & Eastern Flank', region: 'Eastern Europe', lat: 45.2, lon: 33.8 },
-  { id: 'sahel', name: 'Central Sahel Tri-Border', region: 'West Africa', lat: 14.2, lon: 0.8 },
-  { id: 'afpak', name: 'Khorasan & Durand Corridor', region: 'South-Central Asia', lat: 33.9, lon: 70.1 },
-  { id: 'scs', name: 'Luzon & Taiwan Strait', region: 'Indo-Pacific', lat: 23.4, lon: 119.5 },
+  { id: 'levant', name: 'Eastern Med & Levant', region: 'Middle East', lat: 33.5, lon: 35.5, keywords: ['israel', 'lebanon', 'syria', 'gaza', 'jordan', 'beirut', 'tel aviv', 'levant'] },
+  { id: 'redsea', name: 'Red Sea & Bab el-Mandeb', region: 'Maritime Chokepoint', lat: 13.5, lon: 42.8, keywords: ['yemen', 'houthi', 'red sea', 'sudan', 'somalia', 'eritrea', 'djibouti', 'ship'] },
+  { id: 'hormuz', name: 'Strait of Hormuz & Gulf', region: 'Energy Corridor', lat: 26.5, lon: 56.3, keywords: ['iran', 'iraq', 'hormuz', 'persian gulf', 'tehran', 'tanker'] },
+  { id: 'blacksea', name: 'Black Sea & Eastern Flank', region: 'Eastern Europe', lat: 45.2, lon: 33.8, keywords: ['ukraine', 'russia', 'black sea', 'crimea', 'belarus', 'drone', 'kyiv'] },
+  { id: 'sahel', name: 'Central Sahel Tri-Border', region: 'West Africa', lat: 14.2, lon: 0.8, keywords: ['mali', 'niger', 'burkina', 'nigeria', 'sahel', 'chad', 'boko'] },
+  { id: 'afpak', name: 'Khorasan & Durand Corridor', region: 'South-Central Asia', lat: 33.9, lon: 70.1, keywords: ['afghanistan', 'pakistan', 'kabul', 'khorasan', 'isis-k', 'taliban', 'baloch'] },
+  { id: 'scs', name: 'Luzon & Taiwan Strait', region: 'Indo-Pacific', lat: 23.4, lon: 119.5, keywords: ['taiwan', 'south china sea', 'myanmar', 'philippines'] },
 ];
 
 /** Evaluates multi-sensor geographic convergence within 850 km of strategic security corridors */
 export function detectConvergenceZones(
   ewPts: Array<{ lat: number; lon: number }>,
   events: Array<{ lat: number; lon: number; category?: string; severity?: number }>,
+  extra?: {
+    advisories?: Array<{ country: string; level: number }>;
+    wireTitles?: string[];
+  },
 ): ConvergenceHotspot[] {
+  const advs = extra?.advisories || [];
+  const wireLower = (extra?.wireTitles || []).map((t) => t.toLowerCase());
+
   return STRATEGIC_CORRIDORS.map((cor) => {
-    const ewHits = ewPts.filter((p) => haversineKmFast(cor.lat, cor.lon, p.lat, p.lon) <= 950).length;
-    const localEv = events.filter((e) => haversineKmFast(cor.lat, cor.lon, e.lat, e.lon) <= 850);
+    const ewHits = ewPts.filter((p) => haversineKmFast(cor.lat, cor.lon, p.lat, p.lon) <= 1100).length;
+    const localEv = events.filter((e) => haversineKmFast(cor.lat, cor.lon, e.lat, e.lon) <= 950);
     const thermalHits = localEv.filter((e) => e.category === 'wildfire').length;
     const highSevHits = localEv.filter((e) => (e.severity || 0) >= 65).length;
 
-    const score = Math.min(99, Math.round(24 + Math.min(35, ewHits * 5.5) + Math.min(25, localEv.length * 2.4) + highSevHits * 4));
-    const driver =
-      ewHits >= 3
-        ? `Heavy GNSS EW jamming (${ewHits} degraded tracks)`
-        : thermalHits >= 3
-          ? `Orbital thermal anomalies (${thermalHits} cluster hits)`
-          : localEv.length > 0
-            ? `${localEv.length} regional kinetic/hazard events`
-            : 'Baseline strategic transit watch';
+    const matchingAdvs = advs.filter((a) => cor.keywords.some((kw) => a.country.toLowerCase().includes(kw)));
+    const level4Hits = matchingAdvs.filter((a) => a.level === 4).length;
+    const wireHits = wireLower.filter((t) => cor.keywords.some((kw) => t.includes(kw))).length;
+
+    const score = Math.min(
+      99,
+      Math.round(18 + Math.min(28, ewHits * 5.5) + Math.min(24, level4Hits * 10 + matchingAdvs.length * 4) + Math.min(20, wireHits * 6) + Math.min(18, localEv.length * 2.2) + highSevHits * 3),
+    );
+    const driverParts: string[] = [];
+    if (level4Hits > 0) driverParts.push(`${level4Hits} Level-4 Do-Not-Travel zone(s)`);
+    if (wireHits > 0) driverParts.push(`${wireHits} active security dispatches`);
+    if (ewHits > 0) driverParts.push(`${ewHits} GNSS EW jamming tracks`);
+    if (thermalHits > 0) driverParts.push(`${thermalHits} orbital thermal hits`);
+    const driver = driverParts.join(' · ') || 'Baseline strategic transit watch';
 
     return {
-      ...cor,
+      id: cor.id,
+      name: cor.name,
+      region: cor.region,
+      lat: cor.lat,
+      lon: cor.lon,
       score,
       ewHits,
       thermalHits,
-      eventHits: localEv.length,
+      eventHits: localEv.length + wireHits,
       primaryDriver: driver,
     };
   }).sort((a, b) => b.score - a.score);

@@ -907,10 +907,13 @@ export interface ThreatFusionPayload {
     level3Count: number;
     highRisk: Array<{ country: string; level: number; title: string; updated: string; link: string }>;
   };
-  interpol: {
-    unTotal: number;
-    redTotal: number;
-    notices: Array<{ kind: 'UN' | 'RED'; entityId: string; name: string; nationalities: string[]; dob: string; thumb: string; detailUrl: string }>;
+  sanctions: {
+    secTotalHits: number;
+    items: Array<{ kind: string; company: string; form: string; date: string; adsh: string }>;
+  };
+  thermalBlasts: {
+    highMwCount: number;
+    hotspots: Array<{ lat: number; lon: number; frp: number; conf: number }>;
   };
   milEw: {
     totalActive: number;
@@ -923,6 +926,7 @@ export interface ThreatFusionPayload {
   };
   securityWire: Array<{ title: string; link: string; pubDate: string; source: string; tsMs: number }>;
   cyberC2Count: number;
+  kevTotal?: number;
   marketContagion: Array<{ sym: string; price: number; chgPct: number }>;
 }
 
@@ -931,17 +935,35 @@ export async function fetchThreatFusion(signal?: AbortSignal): Promise<ThreatFus
   return res?.data || res;
 }
 
-export interface InterpolScreenResult {
-  query: string;
-  unTotal: number;
-  redTotal: number;
-  results: Array<{ kind: 'UN' | 'RED'; entityId: string; name: string; nationalities: string[]; dob: string; thumb: string; selfUrl: string }>;
+export interface EntityScreeningHit {
+  kind: string;
+  title: string;
+  detail: string;
+  ref: string;
 }
 
-export async function searchInterpolNotices(q: string, nat = '', mode: 'both' | 'un' | 'red' = 'both', signal?: AbortSignal): Promise<InterpolScreenResult> {
-  const qs = new URLSearchParams({ q, nat, mode });
+export interface InterpolScreenResult {
+  query: string;
+  totalMatches: number;
+  results: EntityScreeningHit[];
+}
+
+export async function searchInterpolNotices(q: string, nat = '', signal?: AbortSignal): Promise<InterpolScreenResult> {
+  const qs = new URLSearchParams({ q, nat });
   const res = await jsonGet<{ data?: InterpolScreenResult } & InterpolScreenResult>(`/api/v1/interpol_screen?${qs.toString()}`, 8000, signal);
   return res?.data || res;
+}
+
+export async function geocodePlaceProxy(q: string, signal?: AbortSignal): Promise<{ label: string; lat: number; lon: number; country: string } | null> {
+  const res = await jsonGet<{ data?: { places?: Array<{ label: string; lat: number; lon: number; country?: string }> }; places?: Array<{ label: string; lat: number; lon: number; country?: string }> }>(
+    `/api/v1/nominatim?q=${encodeURIComponent(q)}`,
+    7000,
+    signal,
+  );
+  const places = res?.data?.places || res?.places || [];
+  const p = places[0];
+  if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return null;
+  return { label: p.label, lat: p.lat, lon: p.lon, country: p.country || '' };
 }
 
 export interface CountrySecurityBrief {

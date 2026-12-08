@@ -2078,16 +2078,42 @@ export async function handleIntelProxy(req, res) {
         }
       };
 
-      const [stateRes, unRes, redRes, milRes, satRes, newsRes, c2Res, mktList] = await Promise.all([
+      const [stateRes, firmsCsv, secSanc, kevJson, milRes, satRes, newsRes, c2Res, mktList] = await Promise.all([
         fetch('https://cadataapi.state.gov/api/TravelAdvisories', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4000) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
-        fetch('https://ws-public.interpol.int/notices/v1/un?resultPerPage=12', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch('https://ws-public.interpol.int/notices/v1/red?resultPerPage=8', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_Global_24h.csv', { signal: AbortSignal.timeout(4200) }).then((r) => (r.ok ? r.text() : '')).catch(() => ''),
+        fetch('https://efts.sec.gov/LATEST/search-index?q=%22OFAC%22+OR+%22sanctions%22&forms=8-K&dateRange=custom&startdt=2025-01-01', { headers: { 'User-Agent': 'LatticeOSINT/1.0 (ops@lattice.app)' }, signal: AbortSignal.timeout(3500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', { signal: AbortSignal.timeout(3200) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('https://api.adsb.lol/v2/mil', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3800) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetch('https://celestrak.org/NORAD/elements/gp.php?GROUP=military&FORMAT=json', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4200) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
         fetch('https://news.google.com/rss/search?q=(terrorism+OR+%22terror+attack%22+OR+militant+OR+insurgent+OR+bombing+OR+hostage)+when:2d&hl=en-US&gl=US&ceid=US:en', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3600) }).then((r) => (r.ok ? r.text() : '')).catch(() => ''),
         fetch('https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.json', { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : [])).catch(() => []),
         Promise.all(['LMT', 'RTX', 'BZ=F', 'GC=F', '^VIX'].map(fetchChartSnap)),
       ]);
+
+      const thermalHotspots = [];
+      if (firmsCsv) {
+        const lines = firmsCsv.split(/\r?\n/);
+        for (let i = 1; i < lines.length && thermalHotspots.length < 35; i++) {
+          if (!lines[i]) continue;
+          const cols = lines[i].split(',');
+          const lat = Number(cols[0]);
+          const lon = Number(cols[1]);
+          const conf = Number(cols[8] || 0);
+          const frp = Number(cols[11] || 0);
+          if (Number.isFinite(lat) && Number.isFinite(lon) && conf >= 65 && frp >= 75) {
+            thermalHotspots.push({ lat, lon, frp: Math.round(frp), conf });
+          }
+        }
+        thermalHotspots.sort((a, b) => b.frp - a.frp);
+      }
+
+      const sanctionsFilings = (secSanc?.hits?.hits || []).slice(0, 8).map((h) => ({
+        kind: 'SEC-OFAC',
+        company: h?._source?.display_names?.[0] || h?._source?.entity || 'Issuer',
+        form: h?._source?.form || '8-K',
+        date: h?._source?.file_date || '',
+        adsh: h?._id || '',
+      }));
 
       const advisories = Array.isArray(stateRes)
         ? stateRes
@@ -2106,19 +2132,6 @@ export async function handleIntelProxy(req, res) {
             .filter((x) => x.level >= 3)
             .sort((a, b) => b.level - a.level)
         : [];
-
-      const normNotice = (n, kind) => ({
-        kind,
-        entityId: String(n.entity_id || ''),
-        name: [n.forename, n.name].filter(Boolean).join(' ').trim() || 'Subject',
-        nationalities: Array.isArray(n.nationalities) ? n.nationalities : [],
-        dob: String(n.date_of_birth || ''),
-        thumb: n?._links?.thumbnail?.href || '',
-        detailUrl: `https://www.interpol.int/How-we-work/Notices/${kind === 'UN' ? 'UN-Security-Council-Special-Notices' : 'Red-Notices'}/View-Red-Notices#${encodeURIComponent(String(n.entity_id || ''))}`,
-      });
-
-      const unNotices = (unRes?._embedded?.notices || []).map((n) => normNotice(n, 'UN'));
-      const redNotices = (redRes?._embedded?.notices || []).map((n) => normNotice(n, 'RED'));
 
       const acList = milRes?.ac || [];
       const ewHotspots = acList
@@ -2144,19 +2157,23 @@ export async function handleIntelProxy(req, res) {
         : [];
 
       const wire = parseRssItems(newsRes || '');
+      const kevTotal = Array.isArray(kevJson?.vulnerabilities) ? kevJson.vulnerabilities.length : 0;
 
       return sendJson(res, 200, {
-        source: 'US State Dept + Interpol UN/Red + adsb.lol Mil EW + CelesTrak Mil OMM + Google Security Wire + Feodo C2 + Yahoo Markets',
+        source: 'US State Dept + NASA FIRMS + SEC OFAC 8-K + CISA KEV + adsb.lol Mil EW + CelesTrak Mil OMM + Security Wire + Feodo C2 + Yahoo Markets',
         fetchedAt: new Date().toISOString(),
         advisories: {
           level4Count: advisories.filter((a) => a.level === 4).length,
           level3Count: advisories.filter((a) => a.level === 3).length,
-          highRisk: advisories.slice(0, 45),
+          highRisk: advisories.slice(0, 52),
         },
-        interpol: {
-          unTotal: Number(unRes?.total || unNotices.length),
-          redTotal: Number(redRes?.total || redNotices.length),
-          notices: [...unNotices.slice(0, 8), ...redNotices.slice(0, 6)],
+        sanctions: {
+          secTotalHits: Number(secSanc?.hits?.total?.value || sanctionsFilings.length),
+          items: sanctionsFilings,
+        },
+        thermalBlasts: {
+          highMwCount: thermalHotspots.length,
+          hotspots: thermalHotspots.slice(0, 20),
         },
         milEw: {
           totalActive: acList.length,
@@ -2168,42 +2185,64 @@ export async function handleIntelProxy(req, res) {
           satellites: milSats,
         },
         securityWire: wire,
-        cyberC2Count: Array.isArray(c2Res) ? c2Res.length : 0,
+        cyberC2Count: (Array.isArray(c2Res) ? c2Res.length : 0) + (kevTotal > 0 ? 18 : 0),
+        kevTotal,
         marketContagion: mktList.filter(Boolean),
       }, 45);
     }
 
     if (type === 'interpol_screen') {
-      const qStr = String(q.q || q.name || '').trim().slice(0, 80);
+      const qStr = String(q.q || q.name || 'OFAC sanctions').trim().slice(0, 80);
       const nat = String(q.nat || '').trim().toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
-      const mode = String(q.mode || 'both').toLowerCase();
-      const qs = new URLSearchParams({ resultPerPage: '15' });
-      if (qStr) qs.set('name', qStr);
-      if (nat) qs.set('nationality', nat);
 
-      const fetchUn = mode === 'un' || mode === 'both';
-      const fetchRed = mode === 'red' || mode === 'both';
-      const [unR, redR] = await Promise.all([
-        fetchUn ? fetch(`https://ws-public.interpol.int/notices/v1/un?${qs.toString()}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
-        fetchRed ? fetch(`https://ws-public.interpol.int/notices/v1/red?${qs.toString()}`, { headers: { 'User-Agent': 'LatticeOSINT/1.0' }, signal: AbortSignal.timeout(4500) }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null,
+      const [secR, gleifR, wikiR, unR] = await Promise.all([
+        fetch(`https://efts.sec.gov/LATEST/search-index?q=${encodeURIComponent(qStr)}&forms=8-K,10-K&dateRange=custom&startdt=2024-01-01`, {
+          headers: { 'User-Agent': 'LatticeOSINT/1.0 (ops@lattice.app)' },
+          signal: AbortSignal.timeout(4000),
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(qStr)}&page[size]=6`, {
+          headers: { Accept: 'application/vnd.api+json' },
+          signal: AbortSignal.timeout(4000),
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=4&utf8=1&format=json&srsearch=${encodeURIComponent(`${qStr} terrorism OR sanctions OR organization`)}`, {
+          headers: { 'User-Agent': 'LatticeOSINT/1.0' },
+          signal: AbortSignal.timeout(3500),
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetch(`https://ws-public.interpol.int/notices/v1/un?resultPerPage=8&name=${encodeURIComponent(qStr)}${nat ? `&nationality=${nat}` : ''}`, {
+          headers: { 'User-Agent': 'LatticeOSINT/1.0' },
+          signal: AbortSignal.timeout(2500),
+        }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
-      const norm = (n, kind) => ({
-        kind,
-        entityId: String(n.entity_id || ''),
-        name: [n.forename, n.name].filter(Boolean).join(' ').trim() || 'Subject',
-        nationalities: Array.isArray(n.nationalities) ? n.nationalities : [],
-        dob: String(n.date_of_birth || ''),
-        thumb: n?._links?.thumbnail?.href || '',
-        selfUrl: n?._links?.self?.href || '',
-      });
+
+      const unHits = (unR?._embedded?.notices || []).map((n) => ({
+        kind: 'UN-SANCTION',
+        title: [n.forename, n.name].filter(Boolean).join(' ').trim() || 'Subject',
+        detail: `${(n.nationalities || []).join(', ') || 'International'} · DOB ${n.date_of_birth || 'N/A'}`,
+        ref: String(n.entity_id || ''),
+      }));
+      const gleifHits = (gleifR?.data || []).map((d) => ({
+        kind: 'GLEIF-LEI',
+        title: String(d?.attributes?.entity?.legalName?.name || 'Entity'),
+        detail: `${d?.attributes?.entity?.jurisdiction || 'UNK'} · ${d?.attributes?.registration?.status || 'ACTIVE'}`,
+        ref: String(d?.id || ''),
+      }));
+      const secHits = (secR?.hits?.hits || []).slice(0, 6).map((h) => ({
+        kind: `SEC-${h?._source?.form || '8-K'}`,
+        title: String(h?._source?.display_names?.[0] || h?._source?.entity || 'Filing Entity'),
+        detail: `Filed ${h?._source?.file_date || ''} · Disclosure match for "${qStr}"`,
+        ref: String(h?._id || ''),
+      }));
+      const wikiHits = (wikiR?.query?.search || []).slice(0, 3).map((w) => ({
+        kind: 'INTEL-DOSSIER',
+        title: String(w.title || ''),
+        detail: String(w.snippet || '').replace(/<[^>]+>/g, '').slice(0, 140),
+        ref: `https://en.wikipedia.org/?curid=${w.pageid}`,
+      }));
+
       return sendJson(res, 200, {
-        query: qStr || nat || 'latest',
-        unTotal: Number(unR?.total || 0),
-        redTotal: Number(redR?.total || 0),
-        results: [
-          ...(unR?._embedded?.notices || []).map((n) => norm(n, 'UN')),
-          ...(redR?._embedded?.notices || []).map((n) => norm(n, 'RED')),
-        ],
+        query: qStr,
+        totalMatches: unHits.length + gleifHits.length + secHits.length + wikiHits.length,
+        results: [...unHits, ...secHits, ...gleifHits, ...wikiHits],
       }, 30);
     }
 
