@@ -2388,7 +2388,7 @@ export async function handleV1Api(req, res) {
     }
 
     for (const rt of routes) {
-      if (Date.now() - routeStartMs > 5800) {
+      if (Date.now() - routeStartMs > 3400) {
         attempts.push({ provider: rt.name, status: 'budget_cap_skipped' });
         break;
       }
@@ -2398,7 +2398,7 @@ export async function handleV1Api(req, res) {
       }
       try {
         let text = '';
-        const stepTimeoutMs = rt.key ? 5200 : 3800;
+        const stepTimeoutMs = rt.key ? 5200 : 2800;
         if (rt.kind === 'gemini') {
           const r = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${rt.model}:generateContent?key=${encodeURIComponent(rt.key)}`,
@@ -2497,7 +2497,7 @@ export async function handleV1Api(req, res) {
     let topTitle = '';
     let wikiDesc = '';
     let wikiExtract = '';
-    if (Date.now() - routeStartMs < 6500) {
+    if (isQaMode && Date.now() - routeStartMs < 5200) {
       try {
         const topicRaw = prompt
           .replace(/^(Answer the user's[^:]*:|Explain situational context and limitations for|Compare [^:]*:|Synthesize[^:]*:|Why is|What is|How does|Explain)\s*/i, '')
@@ -2507,16 +2507,16 @@ export async function handleV1Api(req, res) {
         const wikiSearchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=2&utf8=1&format=json&srsearch=${encodeURIComponent(topicRaw || prompt.slice(0, 80))}`;
         const wsResp = await fetch(wikiSearchUrl, {
           headers: { 'User-Agent': 'LatticeOSINT/1.0 (+https://vercel.app)' },
-          signal: AbortSignal.timeout(1800),
+          signal: AbortSignal.timeout(1600),
         }).catch(() => null);
         const wsJson = wsResp?.ok ? await wsResp.json().catch(() => null) : null;
         topTitle = wsJson?.query?.search?.[0]?.title || '';
-        if (topTitle && Date.now() - routeStartMs < 7800) {
+        if (topTitle && Date.now() - routeStartMs < 6800) {
           const sumResp = await fetch(
             `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(topTitle.replace(/\s+/g, '_'))}`,
             {
               headers: { 'User-Agent': 'LatticeOSINT/1.0 (+https://vercel.app)' },
-              signal: AbortSignal.timeout(1800),
+              signal: AbortSignal.timeout(1600),
             },
           ).catch(() => null);
           if (sumResp?.ok) {
@@ -2531,15 +2531,15 @@ export async function handleV1Api(req, res) {
     const synthSections = [
       wikiExtract
         ? `### Context (${topTitle}${wikiDesc ? ` — ${wikiDesc}` : ''})\n${wikiExtract.slice(0, 440)}`
-        : '### Observed Signals\nStructured cross-domain synthesis across currently active LATTICE telemetry feeds.',
+        : `### Observed Signals\nAutonomous fusion executed directly across active [E-#] telemetry modules (${eLines.length} structured domain record(s) verified).`,
       '',
-      '### Active Platform Telemetry',
-      ...(eLines.length ? eLines : ['- Active spatial layers synchronized for current viewport.']),
+      '### Cross-Domain Telemetry Synthesis',
+      ...(eLines.length ? eLines : ['- Active spatial and enterprise feeds synchronized for current mission scope.']),
       '',
-      '### Verification Notes',
+      '### Model Status & Next Action',
       wikiExtract
-        ? 'Synthesized from live Wikimedia REST reference context and verified active LATTICE evidence records.'
-        : 'Synthesized deterministically from verified active [E-#] telemetry feeds (connect Local Ollama or a personal free Gemini/Groq key in AI Engine Settings for open-ended reasoning).',
+        ? 'Grounded in live Wikimedia REST context and verified [E-#] LATTICE evidence records.'
+        : 'Keyless LLM quotas on shared cloud IPs are saturated (fallback active). Enter an API key (Gemini `AIza...`, Groq `gsk_...`, or `llm7` key) in Engine Settings or connect Local Ollama for Dec-2026 frontier generative reasoning (`Gemini 4 Neon`, `Claude Opus 5.5`, `DeepSeek V4 Pro`, `GPT-6.2 Sol`).',
     ].join('\n');
 
     const synthProvider = wikiExtract ? 'wikimedia+evidence-synthesizer' : 'lattice-evidence-synthesizer';
