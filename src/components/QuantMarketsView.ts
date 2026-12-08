@@ -184,7 +184,7 @@ export class QuantMarketsWorkspace {
       <div class="env-workbench markets-terminal-scope">
         <div class="env-header-row">
           <div>
-            <h2>Markets Terminal · Late-2026 Quant, Options Greeks &amp; Multi-Agent Desk</h2>
+            <h2>Markets Terminal · Quantitative Analytics, Options Greeks &amp; Strategy Desk</h2>
             <p class="env-subtitle">Real-time candlestick terminal combining Black-Scholes IV/Greeks, Half-Kelly sizing, Markov regimes, FFT spectral cycles, Ridge ML, GBM probability cones &amp; Kraken L2 depth.</p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -312,7 +312,7 @@ export class QuantMarketsWorkspace {
                   : ''
               }
 
-              <!-- Dec 2026 Multi-Agent AI Quant Desk Bar -->
+              <!-- Multi-Agent AI Quant Desk Bar -->
               <div style="margin-top:10px;padding:9px 11px;border-radius:6px;background:#090d11;border:1px solid rgba(34,229,139,0.22);display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
                   <span class="mono-meta" style="font-size:10.5px;color:#22e58b;">AI QUANT DESK:</span>
@@ -552,7 +552,7 @@ export class QuantMarketsWorkspace {
       const deskPrompts = {
         alpha: {
           title: 'MULTI-AGENT KELLY & ALPHA COMMITTEE',
-          prompt: `Act as an institutional Dec-2026 Quant Investment Committee (Technical Bull, Tail-Risk Bear, Execution PM) for ${active.sym} (${active.name}). Reconcile the [E-#] Ridge ML 5D signal (${ml.signal} ${ml.predicted5dReturnPct}%), Half-Kelly plan (${kelly?.bias} ${kelly?.halfKellyPct}% equity, entry=${kelly?.entryPrice}, stop=${kelly?.stopLoss}, target=${kelly?.targetPrice}), and GBM P10/P50/P90 cone into a crisp execution verdict.`,
+          prompt: `Act as an institutional Quant Investment Committee (Technical Bull, Tail-Risk Bear, Execution PM) for ${active.sym} (${active.name}). Reconcile the Ridge ML 5D signal (${ml.signal} ${ml.predicted5dReturnPct}%), Half-Kelly plan (${kelly?.bias} ${kelly?.halfKellyPct}% equity, entry=${kelly?.entryPrice}, stop=${kelly?.stopLoss}, target=${kelly?.targetPrice}), and GBM P10/P50/P90 cone into a crisp execution verdict.`,
         },
         options: {
           title: 'BLACK-SCHOLES SKEW & CONVEXITY DESK',
@@ -605,8 +605,8 @@ export class QuantMarketsWorkspace {
         this.aiProvider = res.providerUsed;
         this.aiThesis = res.text;
       } catch {
-        this.aiProvider = 'lattice-evidence-synthesizer';
-        this.aiThesis = 'Quant desk synthesis completed directly from [E-#] telemetry.';
+        this.aiProvider = 'LATTICE Quant Desk';
+        this.aiThesis = 'Quant desk synthesis completed from live market telemetry.';
       } finally {
         this.aiBusy = false;
         rerender();

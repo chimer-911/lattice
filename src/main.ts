@@ -335,7 +335,7 @@ export async function bootLattice(): Promise<void> {
       streamId: cam.id,
       sourceUrl: cam.streamUrl,
       proxiedUrl: `/api/cam?url=${encodeURIComponent(cam.streamUrl)}`,
-      preferProxy: !cam.corsPlayable,
+      preferProxy: true,
     });
   };
 

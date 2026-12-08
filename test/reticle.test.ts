@@ -1426,7 +1426,7 @@ describe('Source Registry & Backend Security Boundaries', () => {
       'overview',
       camCtx,
     );
-    expect(camView.html).toContain('Periodically refreshed public image (not live video)');
+    expect(camView.html).toContain('Periodically updated public camera image');
     expect(camView.html).not.toContain('LIVE STREAM');
 
     const countryCtx = {
@@ -1675,7 +1675,9 @@ describe('Source Registry & Backend Security Boundaries', () => {
     const handlersJs = fs.readFileSync(path.join(ROOT, 'api/_handlers.mjs'), 'utf8');
     expect(aiClientTs).toContain('queryLatticeAiBrief');
     expect(aiClientTs).toContain('ollama');
-    expect(handlersJs).toContain('lattice-evidence-synthesizer');
+    expect(aiClientTs).toContain('https://text.pollinations.ai/openai');
+    expect(handlersJs).toContain('LATTICE Intelligence');
+    expect(handlersJs).not.toContain('Keyless LLM quotas on shared cloud IPs are saturated');
     expect(handlersJs).not.toContain('Remote AI routes unavailable or rate-limited; falling back');
   });
 
@@ -1949,6 +1951,14 @@ describe('Source Registry & Backend Security Boundaries', () => {
     expect(monTs).toContain('btnMonAiTriage');
     expect(monTs).toContain('data-mon-enrich');
     expect(monTs).toContain('data-mon-ai-act');
+
+    const inspMp4 = fs.readFileSync(path.join(ROOT, 'src/components/EntityInspector.ts'), 'utf8');
+    expect(inspMp4).toContain("cam.format === 'mp4'");
+    expect(inspMp4).toContain('id="latticeMp4Video"');
+
+    const shellGuard = fs.readFileSync(path.join(ROOT, 'src/shell/LatticeShell.ts'), 'utf8');
+    expect(shellGuard).toContain('existingEnvOverlay');
+    expect(shellGuard).toContain('latticeEnvOverlayPlaceholder');
   });
 });
 

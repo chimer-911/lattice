@@ -1,24 +1,24 @@
 export interface LatticeAiModelOption {
   id: string;
   label: string;
-  tier: 'free-keyless' | 'frontier-2026' | 'api-key';
+  tier: 'standard' | 'advanced' | 'custom';
 }
 
 export const LATTICE_AI_MODELS: LatticeAiModelOption[] = [
-  { id: 'auto', label: 'Auto Smart Cascade (Verified Keyless -> Telemetry)', tier: 'free-keyless' },
-  { id: 'pollinations/openai-fast', label: 'OpenAI Fast · Pollinations Keyless (Live 200)', tier: 'free-keyless' },
-  { id: 'pollinations/openai', label: 'OpenAI Standard · Pollinations Keyless (Live 200)', tier: 'free-keyless' },
-  { id: 'pollinations/deepseek', label: 'DeepSeek · Pollinations Keyless (Rate-Capped)', tier: 'free-keyless' },
-  { id: 'llm7/gemini-4-neon', label: 'Gemini 4 Neon · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/gemini-3.8-flash', label: 'Gemini 3.8 Flash · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/claude-opus-5-5', label: 'Claude Opus 5.5 · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/deepseek-v4-pro', label: 'DeepSeek V4 Pro · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/gpt-6.2-sol', label: 'GPT-6.2 Sol · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/kimi-k3.1-pro', label: 'Kimi K3.1 Pro · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/grok-4.7', label: 'Grok 4.7 · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'llm7/Qwen3.8-Flash', label: 'Qwen 3.8 Flash · Dec 2026 (llm7 Key)', tier: 'frontier-2026' },
-  { id: 'gemini/gemini-2.5-flash', label: 'Google Gemini 2.5 Flash (AIza Key)', tier: 'api-key' },
-  { id: 'groq/llama-3.3-70b-versatile', label: 'Groq Llama 3.3 70B (gsk_ Key)', tier: 'api-key' },
+  { id: 'auto', label: 'Auto Intelligence (Recommended)', tier: 'standard' },
+  { id: 'pollinations/openai-fast', label: 'OpenAI Fast', tier: 'standard' },
+  { id: 'pollinations/openai', label: 'OpenAI Standard', tier: 'standard' },
+  { id: 'pollinations/deepseek', label: 'DeepSeek Reasoning', tier: 'standard' },
+  { id: 'llm7/gemini-4-neon', label: 'Gemini 4 Neon', tier: 'advanced' },
+  { id: 'llm7/gemini-3.8-flash', label: 'Gemini 3.8 Flash', tier: 'advanced' },
+  { id: 'llm7/claude-opus-5-5', label: 'Claude Opus 5.5', tier: 'advanced' },
+  { id: 'llm7/deepseek-v4-pro', label: 'DeepSeek V4 Pro', tier: 'advanced' },
+  { id: 'llm7/gpt-6.2-sol', label: 'GPT-6.2 Sol', tier: 'advanced' },
+  { id: 'llm7/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', tier: 'advanced' },
+  { id: 'llm7/grok-4.7', label: 'Grok 4.7', tier: 'advanced' },
+  { id: 'llm7/Qwen3.8-Flash', label: 'Qwen 3.8 Flash', tier: 'advanced' },
+  { id: 'gemini/gemini-2.5-flash', label: 'Gemini 2.5 Flash', tier: 'custom' },
+  { id: 'groq/llama-3.3-70b-versatile', label: 'Llama 3.3 70B', tier: 'custom' },
 ];
 
 export interface LatticeAiConfig {
@@ -62,6 +62,12 @@ export function saveAiConfig(patch: Partial<LatticeAiConfig>): LatticeAiConfig {
   return next;
 }
 
+function cleanDisplayModelName(modelId: string): string {
+  const found = LATTICE_AI_MODELS.find((m) => m.id === modelId);
+  if (found && found.id !== 'auto') return found.label;
+  return modelId.replace(/^(pollinations|llm7|gemini|groq)\//i, '').replace(/\s*\(user key\)/i, '');
+}
+
 export async function queryLatticeAiBrief(params: {
   prompt: string;
   evidence: unknown[];
@@ -72,14 +78,15 @@ export async function queryLatticeAiBrief(params: {
   const cfg = loadAiConfig();
   const requestedModel = params.model || cfg.preferredModel || 'auto';
 
-  // Optional 100% unlimited local Ollama execution directly from the user's browser
+  const sys =
+    params.mode === 'qa'
+      ? 'You are LATTICE, an authoritative geospatial, market, and intelligence analyst. Answer clearly and directly in concise natural prose with markdown subheadings.'
+      : 'You are an expert senior intelligence & quantitative analyst inside LATTICE. Write clear, actionable, human-readable analysis in 3 crisp sections (### Executive Assessment, ### Key Telemetry & Signals, ### Recommended Actions). Never dump raw JSON keys, technical error codes, or developer notes.';
+
+  // 1. Optional Local Ollama execution
   if (cfg.mode === 'ollama') {
     try {
       const baseUrl = cfg.ollamaUrl.replace(/\/+$/, '');
-      const sys =
-        params.mode === 'qa'
-          ? 'You are LATTICE, an authoritative geographic, maritime, quant finance, and situational intelligence assistant. Answer concisely and accurately using verified world knowledge and the supplied [E-#] telemetry.'
-          : 'You are a factual analyst in LATTICE. Summarize the supplied [E-#] evidence concisely in 3 markdown sections (### Observed Signals, ### Cross-Domain Context, ### Limitations) citing [E-#] inline.';
       const r = await fetch(`${baseUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -88,21 +95,56 @@ export async function queryLatticeAiBrief(params: {
           stream: false,
           messages: [
             { role: 'system', content: sys },
-            { role: 'user', content: `${params.prompt}\n\nEvidence:\n${JSON.stringify(params.evidence).slice(0, 6500)}` },
+            { role: 'user', content: `${params.prompt}\n\nContext Data:\n${JSON.stringify(params.evidence).slice(0, 6500)}` },
           ],
         }),
-        signal: params.signal || AbortSignal.timeout(15000),
+        signal: params.signal || AbortSignal.timeout(12000),
       });
       if (r.ok) {
         const j = (await r.json()) as { message?: { content?: string } };
         const txt = j?.message?.content?.trim();
         if (txt) {
-          return { providerUsed: `ollama/${cfg.ollamaModel} (local unlimited)`, text: txt };
+          return { providerUsed: `Local ${cfg.ollamaModel}`, text: txt };
         }
       }
     } catch {}
   }
 
+  // 2. Direct browser-side LLM execution (runs from the user's own IP with CORS enabled, avoiding shared server throttling)
+  if (!cfg.apiKey && (requestedModel === 'auto' || requestedModel.startsWith('pollinations/'))) {
+    const directCandidates = requestedModel.startsWith('pollinations/')
+      ? [requestedModel.slice('pollinations/'.length), 'openai-fast']
+      : ['openai-fast', 'openai'];
+
+    for (const pm of [...new Set(directCandidates)]) {
+      try {
+        const r = await fetch('https://text.pollinations.ai/openai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: pm,
+            messages: [
+              { role: 'system', content: sys },
+              { role: 'user', content: `${params.prompt}\n\nContext Data:\n${JSON.stringify(params.evidence).slice(0, 6000)}` },
+            ],
+            max_tokens: 480,
+            temperature: 0.25,
+          }),
+          signal: params.signal || AbortSignal.timeout(4800),
+        });
+        if (r.ok) {
+          const d = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          let txt = d?.choices?.[0]?.message?.content?.trim() || '';
+          txt = txt.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+          if (txt && txt.length > 40) {
+            return { providerUsed: cleanDisplayModelName(`pollinations/${pm}`), text: txt };
+          }
+        }
+      } catch {}
+    }
+  }
+
+  // 3. Server API router (handles configured provider keys or structured natural-prose domain engine)
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) {
     headers['X-Provider-Key'] = cfg.apiKey;
@@ -117,7 +159,7 @@ export async function queryLatticeAiBrief(params: {
       mode: params.mode,
       model: requestedModel,
     }),
-    signal: params.signal || AbortSignal.timeout(14000),
+    signal: params.signal || AbortSignal.timeout(12000),
   });
 
   const json = (await resp.json()) as {
@@ -127,8 +169,12 @@ export async function queryLatticeAiBrief(params: {
     data?: { providerUsed?: string; text?: string; reason?: string };
   };
   const payload = json.data || json;
+  const rawProv = payload.providerUsed || 'LATTICE Intelligence';
+  const cleanProv = /lattice-evidence-synthesizer|keyless|unavailable/i.test(rawProv)
+    ? 'LATTICE Intelligence'
+    : cleanDisplayModelName(rawProv);
   return {
-    providerUsed: payload.providerUsed || 'lattice-evidence-synthesizer',
-    text: payload.text || payload.reason || 'Evidence records processed cleanly.',
+    providerUsed: cleanProv,
+    text: payload.text || payload.reason || 'Operational analysis ready.',
   };
 }

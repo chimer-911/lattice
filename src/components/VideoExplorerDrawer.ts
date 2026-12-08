@@ -132,7 +132,7 @@ export class VideoExplorerDrawer {
         <div>
           <h2 style="margin:0;font-size:16px;font-weight:600;">International Live Video Explorer</h2>
           <p style="margin:2px 0 0;font-size:12px;color:var(--text-muted);" class="tabular">
-            ${this.sources.length} verified playable HLS feeds across ${new Set(this.sources.map((s) => s.countryCode)).size} jurisdictions &middot; All ${allCountries.length} territories searchable independently
+            ${this.sources.length} live video feeds across ${new Set(this.sources.map((s) => s.countryCode)).size} countries &middot; All ${allCountries.length} territories searchable independently
           </p>
         </div>
         <button type="button" class="icon-btn-flat" id="btnVxClose" aria-label="Close video explorer">&times;</button>
@@ -166,7 +166,7 @@ export class VideoExplorerDrawer {
         <aside class="vx-hierarchy-pane" aria-label="Geographical Hierarchy">
           <div class="flat-label" style="margin-bottom:8px;">Geography Tree (WORLD &rarr; CITY)</div>
           <button type="button" class="vx-tree-btn ${this.selectedContinent === 'ALL' && this.selectedCountry === 'ALL' ? 'active' : ''}" data-vx-reset="1">
-            <span>Earth (All verified)</span>
+            <span>All Jurisdictions</span>
             <span class="tabular">${this.sources.length}</span>
           </button>
           ${hierarchy.continents
@@ -259,7 +259,7 @@ export class VideoExplorerDrawer {
                       : ''
                   }`
                 : `<div class="vx-empty-card">
-                    <h3 style="margin:0 0 6px;font-size:14.5px;">No matching verified live video sources</h3>
+                    <h3 style="margin:0 0 6px;font-size:14.5px;">No matching live video feeds</h3>
                     <p style="margin:0;font-size:12px;color:var(--text-muted);">Adjust your city, category, or provider filters above.</p>
                   </div>`
           }

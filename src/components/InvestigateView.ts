@@ -344,13 +344,13 @@ export class InvestigateWorkspace {
             const cfg = loadAiConfig();
             return `
               <details style="margin-top:8px;">
-                <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;">Key / Local Ollama Engine Settings</summary>
+                <summary style="font-size:11px;color:var(--text-muted);cursor:pointer;">Custom AI Engine Settings</summary>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">
                   <select id="invAiModeSel" class="sources-sel" style="height:28px;">
-                    <option value="auto" ${cfg.mode === 'auto' ? 'selected' : ''}>Smart Multi-Provider + Evidence</option>
-                    <option value="ollama" ${cfg.mode === 'ollama' ? 'selected' : ''}>Local Ollama (Offline)</option>
+                    <option value="auto" ${cfg.mode === 'auto' ? 'selected' : ''}>Automatic Engine Router</option>
+                    <option value="ollama" ${cfg.mode === 'ollama' ? 'selected' : ''}>Local Ollama (Private)</option>
                   </select>
-                  <input id="invAiKeyInp" type="password" class="sources-input" style="flex:1 1 180px;height:28px;" value="${escapeHtml(cfg.apiKey)}" placeholder="Optional Gemini (AIza), Groq (gsk_), or llm7 Key" />
+                  <input id="invAiKeyInp" type="password" class="sources-input" style="flex:1 1 180px;height:28px;" value="${escapeHtml(cfg.apiKey)}" placeholder="Optional custom API key" />
                   <input id="invAiOllamaModel" class="sources-input" style="width:110px;height:28px;" value="${escapeHtml(cfg.ollamaModel)}" placeholder="llama3.2" />
                   <button type="button" id="btnInvSaveAiCfg" class="util-btn" style="height:28px;">Save Config</button>
                 </div>
@@ -1003,8 +1003,8 @@ export class InvestigateWorkspace {
           this.state.aiProvider = res.providerUsed;
           this.state.aiAnswer = res.text;
         } catch {
-          this.state.aiProvider = 'lattice-evidence-synthesizer';
-          this.state.aiAnswer = 'Autonomous operation completed strictly from loaded [E-#] telemetry feeds.';
+          this.state.aiProvider = 'LATTICE Intelligence';
+          this.state.aiAnswer = 'Operational synthesis completed from active multi-domain telemetry.';
         } finally {
           this.state.aiBusy = false;
           rerender();

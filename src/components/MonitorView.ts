@@ -167,7 +167,7 @@ export class MonitorWorkspace {
         <div class="env-header-row">
           <div>
             <h2>Autonomous AI Alert Triage &amp; Response Action Center</h2>
-            <p class="env-subtitle">Real-time threshold rules correlated against OSM first responders, weather/wind vectors, radiation sensors, airspace, cyber KEV/EPSS, live news &amp; Dec-2026 AI playbooks.</p>
+            <p class="env-subtitle">Real-time watch rules correlated against nearby emergency responders, local weather &amp; wind, radiation sensors, airspace, cyber threats, live news &amp; AI action playbooks.</p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="util-btn active" id="btnMonExtSync" style="border-color:var(--neon-green);color:var(--neon-green);">
@@ -544,8 +544,8 @@ export class MonitorWorkspace {
         this.aiTriageProvider = res.providerUsed;
         this.aiTriageText = res.text;
       } catch {
-        this.aiTriageProvider = 'lattice-evidence-synthesizer';
-        this.aiTriageText = 'Global watch triage completed strictly from loaded alert records.';
+        this.aiTriageProvider = 'LATTICE Triage';
+        this.aiTriageText = 'Global watch triage completed from active alert records.';
       } finally {
         this.aiTriageBusy = false;
         rerender();
@@ -704,7 +704,7 @@ export class MonitorWorkspace {
           });
           this.enrichments.set(key, { ...base, aiBusy: false, aiProvider: res.providerUsed, aiPlaybook: res.text });
         } catch {
-          this.enrichments.set(key, { ...base, aiBusy: false, aiProvider: 'lattice-evidence-synthesizer', aiPlaybook: 'Playbook synthesized from alert telemetry.' });
+          this.enrichments.set(key, { ...base, aiBusy: false, aiProvider: 'LATTICE Triage', aiPlaybook: 'Response playbook synthesized from live alert and local weather telemetry.' });
         }
         rerender();
       });

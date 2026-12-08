@@ -186,6 +186,7 @@ export class LatticeShell {
       patch = { ...patch, layerToggles: this.buildTogglesForPerspective(patch.perspective) };
     }
 
+    const prevEnv = this.state.environment;
     this.state = { ...this.state, ...patch };
     if (patch.theme) {
       document.documentElement.setAttribute('data-theme', this.state.theme);
@@ -193,7 +194,8 @@ export class LatticeShell {
     }
 
     if (needsStructuralRender) {
-      this.patchDomPreservingMap();
+      const keepExistingEnv = patch.environment === undefined || patch.environment === prevEnv;
+      this.patchDomPreservingMap(keepExistingEnv);
     } else {
       if (patch.cursorTelemetry !== undefined) {
         const pill = this.root.querySelector('#latticeCursorPill');
@@ -241,11 +243,15 @@ export class LatticeShell {
   }
 
   /** Preserves #latticeMapCanvas WebGL context and continuous right news wire across UI state updates! */
-  private patchDomPreservingMap(): void {
+  private patchDomPreservingMap(preserveEnv = true): void {
     const canvasHost = this.root.querySelector('#latticeMapCanvas');
     const wireHost = this.root.querySelector('#latticeNewsWireMount');
+    const existingEnvOverlay =
+      preserveEnv && this.state.environment !== 'explore'
+        ? this.root.querySelector('#latticeEnvOverlay')
+        : null;
     const focusedId = (document.activeElement as HTMLElement | null)?.id;
-    this.renderChromeKeepingHost(canvasHost, wireHost);
+    this.renderChromeKeepingHost(canvasHost, wireHost, existingEnvOverlay);
     if (focusedId) {
       const el = this.root.querySelector<HTMLElement>(`#${focusedId}`);
       el?.focus();
@@ -253,10 +259,14 @@ export class LatticeShell {
   }
 
   private renderInitialShell(): void {
-    this.renderChromeKeepingHost(null, null);
+    this.renderChromeKeepingHost(null, null, null);
   }
 
-  private renderChromeKeepingHost(existingCanvasHost: Element | null, existingWireHost: Element | null): void {
+  private renderChromeKeepingHost(
+    existingCanvasHost: Element | null,
+    existingWireHost: Element | null,
+    existingEnvOverlay: Element | null,
+  ): void {
     const persp = getPerspectiveDef(this.state.perspective);
     const utcNow = formatLocalAndUtc(new Date()).utc;
     const wsClasses = [
@@ -372,7 +382,7 @@ export class LatticeShell {
                           .join('')}
                       </select>
                       <select id="camStFilterSel" class="sources-sel" style="height:26px;font-size:11.5px;" aria-label="Camera status filter">
-                        <option value="verified_working" ${this.state.cameraStatusFilter === 'verified_working' ? 'selected' : ''}>Verified playable HLS only</option>
+                        <option value="verified_working" ${this.state.cameraStatusFilter === 'verified_working' ? 'selected' : ''}>Active live feeds only</option>
                         <option value="ALL" ${this.state.cameraStatusFilter === 'ALL' ? 'selected' : ''}>Include unavailable endpoints</option>
                       </select>
                       <button type="button" class="util-btn active" id="btnOpenVideoExplorer" style="width:100%;font-size:11.5px;">Browse Geo Video Explorer</button>
@@ -475,9 +485,11 @@ export class LatticeShell {
               this.state.environment === 'markets' ||
               this.state.environment === 'monitor' ||
               this.state.environment === 'saved'
-                ? `<section class="env-surface-overlay" id="latticeEnvOverlay" aria-label="${escapeHtml(this.state.environment)} workspace">
-                    ${this.renderEnvironmentBody(persp.label)}
-                  </section>`
+                ? existingEnvOverlay
+                  ? `<div id="latticeEnvOverlayPlaceholder"></div>`
+                  : `<section class="env-surface-overlay" id="latticeEnvOverlay" aria-label="${escapeHtml(this.state.environment)} workspace">
+                      ${this.renderEnvironmentBody(persp.label)}
+                    </section>`
                 : ''
             }
           </main>
@@ -574,6 +586,10 @@ export class LatticeShell {
       const wirePh = this.root.querySelector('#latticeWirePlaceholder');
       wirePh?.replaceWith(existingWireHost);
     }
+    if (existingEnvOverlay) {
+      const envPh = this.root.querySelector('#latticeEnvOverlayPlaceholder');
+      envPh?.replaceWith(existingEnvOverlay);
+    }
     const wireMount = this.root.querySelector<HTMLElement>('#latticeNewsWireMount');
     if (wireMount) {
       const showWire = this.state.inspectorCollapsed && this.state.environment === 'explore';
@@ -623,7 +639,7 @@ export class LatticeShell {
     `;
   }
 
-  private renderEnvironmentBody(perspLabel: string): string {
+  private renderEnvironmentBody(_perspLabel: string): string {
     const context = this.state.placeLabel || 'No place selected';
     if (this.state.environment === 'investigate') {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Multi-Domain Investigation Workbench</h2><p style="margin:0;color:var(--text-muted);">Loading live diagnostics across space weather, METAR, DNS/BGP, and DEM relief...</p>`;
@@ -635,7 +651,7 @@ export class LatticeShell {
       return `<h2 style="margin:0 0 6px;font-size:16px;">Markets Terminal</h2><p style="margin:0;color:var(--text-muted);">Syncing live OHLCV candlesticks, Kraken L2 orderbook &amp; FRED macro spreads...</p>`;
     }
     if (this.state.environment === 'monitor') {
-      return `<h2 style="margin:0 0 6px;font-size:16px;">Geographic Monitoring &amp; Alerts</h2><p style="margin:0;color:var(--text-muted);">Watching perspective: ${escapeHtml(perspLabel)} (${this.state.timeWindowHours}h window).</p>`;
+      return `<div class="env-workbench"><h2 style="margin:0 0 6px;font-size:16px;">AI Alert Triage &amp; Action Center</h2><p style="margin:0;color:var(--text-muted);">Loading active watch alerts, first-responder corridors, and external telemetry...</p></div>`;
     }
     return `<h2 style="margin:0 0 6px;font-size:16px;">Saved Views, Briefs &amp; Investigations</h2><p style="margin:0;color:var(--text-muted);">Local client storage ready for saved viewpoints and cited briefs.</p>`;
   }

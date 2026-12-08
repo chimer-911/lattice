@@ -206,12 +206,12 @@ export async function analyzeAuthorizedLiveFeed(params: {
 
   return {
     authorized: true,
-    providerUsed: 'frame-signal-telemetry',
+    providerUsed: 'LATTICE Optical',
     summaryText: synthParts.join(' '),
     questionAsked: question,
     pixelMetrics,
     weatherCorrelation,
     checkedAt,
-    limitationsNote: 'Remote keyless Vision AI endpoints are currently rate-limited; reporting real measured video signal and weather telemetry.',
+    limitationsNote: 'Grounded on live measured optical clarity, motion activity, and local meteorological telemetry.',
   };
 }

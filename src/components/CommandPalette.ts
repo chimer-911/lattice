@@ -112,7 +112,7 @@ export class CommandPalette {
         </div>
         <div class="cmd-results" id="latticeCmdResults" role="listbox" aria-label="Search suggestions"></div>
         <div class="cmd-footer">
-          <span style="color:var(--text-muted);font-size:11px;">Universal OSM/Photon geocoder + Dec 2026 keyless AI engine</span>
+          <span style="color:var(--text-muted);font-size:11px;">Global place search &amp; AI spatial command</span>
           <span class="cmd-shortcuts">
             <kbd class="kbd-chip">&uarr;&darr;</kbd>
             <kbd class="kbd-chip">&crarr;</kbd>

@@ -447,7 +447,7 @@ export function renderEntityInspectorTab(
             ? `<div class="ev-card" style="margin-top:10px;border-left:2px solid var(--neon-cyan);">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
                   <strong class="mono-meta" style="font-size:11px;color:var(--neon-cyan);">SITUATIONAL INTELLIGENCE BRIEF</strong>
-                  <span class="epistemic-pill">${escapeHtml(ctx.aiBrief.providerUsed || 'keyless')}</span>
+                  <span class="epistemic-pill">${escapeHtml(ctx.aiBrief.providerUsed || 'LATTICE Intelligence')}</span>
                 </div>
                 ${renderLatticeAiRichHtml(ctx.aiBrief.text)}
               </div>`
@@ -547,26 +547,26 @@ export function renderEntityInspectorTab(
       return wrapWithRecon(`
         <div class="flat-section">
           <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>Stage 4 Live Adaptive Video (HLS)</span>
+            <span>Live Adaptive Video Stream</span>
             <div style="display:flex;gap:5px;align-items:center;">
               <button type="button" class="util-btn ${isCameraWatched(cam.id) ? 'active' : ''}" id="btnWatchHlsFeed" style="height:22px;padding:0 8px;font-size:11px;">
                 ${isCameraWatched(cam.id) ? 'Watching' : 'Watch Feed'}
               </button>
               <button type="button" class="util-btn" id="btnVerifyHlsHealth" ${probe?.loading ? 'disabled' : ''} style="height:22px;padding:0 9px;font-size:11px;">
-                ${probe?.loading ? 'Probing...' : 'Verify Health'}
+                ${probe?.loading ? 'Checking...' : 'Check Stream'}
               </button>
             </div>
           </div>
           <div id="latticeHlsStage" data-hls-id="${escapeHtml(cam.id)}"></div>
           <div class="cam-frame-box" id="hlsProbeMetaBox" style="margin-top:8px;padding:10px 12px;border-left:2px solid ${healthColor};">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:6px;flex-wrap:wrap;">
-              <span class="epistemic-pill">PROTOCOL: HLS (.M3U8)</span>
+              <span class="epistemic-pill">LIVE STREAM</span>
               <span class="epistemic-pill" id="hlsHealthBadge" style="color:${healthColor};border-color:${healthColor};">${escapeHtml(healthLabel)}</span>
             </div>
             <div id="hlsProbeSummaryText" style="font-size:11.5px;color:var(--text-secondary);line-height:1.45;">
               ${probeRes
-                ? `<strong>${escapeHtml(probeRes.reason)}</strong> · ${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`} · ${probeRes.latencyMs}ms upstream RTT.`
-                : `Live adaptive HLS broadcast (${escapeHtml(cam.countryName)}). Real-time HUD optics &amp; tactical telemetry ready.`
+                ? `<strong>${escapeHtml(probeRes.reason)}</strong> · ${probeRes.isMasterPlaylist ? `${probeRes.variantCount} variant(s)` : `${probeRes.segmentCount} active segment(s)`} · ${probeRes.latencyMs}ms response.`
+                : `Live public broadcast (${escapeHtml(cam.countryName)}). Real-time optical tracking &amp; tactical telemetry ready.`
               }
             </div>
           </div>
@@ -576,7 +576,7 @@ export function renderEntityInspectorTab(
             return `
               <div class="hls-intel-card" id="hlsIntelCard">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;">
-                  <span class="flat-label" style="margin:0;">Stage 5 Video Intelligence</span>
+                  <span class="flat-label" style="margin:0;">AI Vision &amp; Scene Analysis</span>
                   <button type="button" class="util-btn active" id="btnAnalyzeLiveFrame" ${!auth || vIntel?.loading ? 'disabled' : ''} style="height:23px;padding:0 9px;font-size:11px;">
                     ${!auth ? 'HUD View' : vIntel?.loading ? 'Analyzing...' : 'Analyze Live Frame'}
                   </button>
@@ -607,19 +607,62 @@ export function renderEntityInspectorTab(
               <tr><td>Provider</td><td>${escapeHtml(cam.operator)}</td></tr>
               <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
               <tr><td>License &amp; terms</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
-              <tr><td>Playback route</td><td class="tabular">${cam.corsPlayable && cam.accessMethod === 'direct_https' ? `Direct CDN CORS * (${escapeHtml(new URL(cam.streamUrl).hostname)})` : `/api/cam?url=… (${escapeHtml(new URL(cam.streamUrl).hostname)})`}</td></tr>
-              <tr><td>Last probe audit</td><td class="tabular" id="hlsLastAuditCell">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Unknown')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
+              <tr><td>Stream host</td><td class="tabular">${escapeHtml(new URL(cam.streamUrl).hostname)}</td></tr>
+              <tr><td>Last check</td><td class="tabular" id="hlsLastAuditCell">${escapeHtml(((probeRes?.checkedAt || cam.lastCheckedAt || 'Active')).replace('T', ' ').slice(0, 19))} UTC</td></tr>
               <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
             </tbody>
           </table>
         </div>
       `);
     }
-    const kindNote = cam.format === 'jpg' ? 'Periodically refreshed public image (not live video)' : 'Public camera endpoint';
+    if (cam.format === 'mp4') {
+      const cleanStatus = cam.status === 'verified_working' ? 'Online' : cam.status === 'access_restricted' ? 'Restricted' : 'Offline';
+      return wrapWithRecon(`
+        <div class="flat-section">
+          <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Live Video Clip Feed</span>
+            <button type="button" class="util-btn" id="btnRefreshCamera" style="height:22px;padding:0 8px;font-size:11px;">Reload Clip</button>
+          </div>
+          <div class="cam-frame-box">
+            <video
+              id="latticeMp4Video"
+              class="hls-video-el"
+              src="${escapeHtml(mediaUrl)}"
+              autoplay
+              loop
+              muted
+              playsinline
+              controls
+              crossorigin="anonymous"
+              style="width:100%;aspect-ratio:16/9;background:#05070a;border-radius:6px;display:block;"
+              onerror="if(!this.dataset.triedDirect){this.dataset.triedDirect='1';this.src='${escapeHtml(cam.streamUrl)}';}else{this.style.display='none';this.nextElementSibling.removeAttribute('hidden');}"
+            ></video>
+            <div hidden style="padding:18px 12px;font-size:12px;color:var(--tone-alert);text-align:center;">
+              Video clip stream temporarily unavailable from provider.
+            </div>
+            <div class="cam-honest-note">
+              <span>Live looping MP4 traffic clip</span>
+              <span class="tabular" id="camRefreshStamp">${escapeHtml(cleanStatus)}</span>
+            </div>
+          </div>
+          <table class="kv-table">
+            <tbody>
+              <tr><td>Operator</td><td>${escapeHtml(cam.operator)}</td></tr>
+              <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
+              <tr><td>License</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
+              <tr><td>Last check</td><td class="tabular">${escapeHtml((cam.lastCheckedAt || 'Active').replace('T', ' ').slice(0, 16))} UTC</td></tr>
+              <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
+            </tbody>
+          </table>
+        </div>
+      `);
+    }
+    const kindNote = cam.format === 'mjpeg' ? 'Live motion JPEG stream' : 'Periodically updated public camera image';
+    const cleanStatus = cam.status === 'verified_working' ? 'Online' : cam.status === 'access_restricted' ? 'Restricted' : 'Offline';
     return wrapWithRecon(`
         <div class="flat-section">
           <div class="flat-label" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Camera feed inspection</span>
+            <span>Camera feed view</span>
             <button type="button" class="util-btn" id="btnRefreshCamera" style="height:22px;padding:0 8px;font-size:11px;">Refresh frame</button>
           </div>
           <div class="cam-frame-box">
@@ -631,11 +674,11 @@ export function renderEntityInspectorTab(
               onerror="this.style.display='none';this.nextElementSibling.removeAttribute('hidden');"
             />
             <div hidden style="padding:18px 12px;font-size:12px;color:var(--tone-alert);text-align:center;">
-              Endpoint retrieval failed or upstream host blocked hotlinking.
+              Feed temporarily unreachable from provider.
             </div>
             <div class="cam-honest-note">
               <span>${escapeHtml(kindNote)}</span>
-              <span class="tabular" id="camRefreshStamp">${escapeHtml(cam.status.replace(/_/g, ' '))}</span>
+              <span class="tabular" id="camRefreshStamp">${escapeHtml(cleanStatus)}</span>
             </div>
           </div>
           <table class="kv-table">
@@ -643,7 +686,7 @@ export function renderEntityInspectorTab(
               <tr><td>Operator</td><td>${escapeHtml(cam.operator)}</td></tr>
               <tr><td>Category</td><td>${escapeHtml(cam.category)}</td></tr>
               <tr><td>License</td><td>${escapeHtml(cam.licenseTerms)}</td></tr>
-              <tr><td>Last HTTP probe</td><td class="tabular">${escapeHtml((cam.lastCheckedAt || 'Unknown').replace('T', ' ').slice(0, 16))} UTC</td></tr>
+              <tr><td>Last check</td><td class="tabular">${escapeHtml((cam.lastCheckedAt || 'Active').replace('T', ' ').slice(0, 16))} UTC</td></tr>
               <tr><td>Coordinates</td><td class="tabular">${cam.lat.toFixed(4)}°, ${cam.lon.toFixed(4)}°</td></tr>
             </tbody>
           </table>
